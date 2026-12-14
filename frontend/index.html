@@ -4,10 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>EDXSO — School Influencer Discovery</title>
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
-  <aside>
+  <aside id="sidebar">
     <a class="brand" href="#discover"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 7h19M7 16h14M7 25h19" /></svg>EDXSO</a>
     <div class="nav-label">Workspace</div>
     <nav aria-label="Workspace">
@@ -22,10 +22,19 @@
   </aside>
   <main id="top">
     <header class="row space">
-      <div><div class="eyebrow">School influencer discovery</div><h1 id="page-title">Discovery</h1></div>
+      <div class="row page-heading">
+        <button id="sidebar-toggle" class="square" aria-controls="sidebar" aria-expanded="true" title="Collapse sidebar" aria-label="Collapse sidebar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m7-11-3 3 3 3"/></svg>
+        </button>
+        <div><div class="eyebrow">School influencer discovery</div><h1 id="page-title">Discovery</h1></div>
+      </div>
       <div class="deck-history">
+        <button id="theme-toggle" class="square" type="button" title="Dark theme" aria-label="Dark theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg>
+        </button>
         <label for="history-select" class="mono-label">Saved runs</label>
-        <select id="history-select"><option value="">Select a run</option></select>
+        <select id="history-select"><option value="">Loading runs…</option></select>
         <button type="button" id="load-latest-btn" class="btn btn-outline btn-sm hidden">Load Latest</button>
       </div>
     </header>
@@ -41,7 +50,7 @@
               </div>
               <div class="field mode-field">
                 <label for="mode" class="mono-label">Data source</label>
-                <select id="mode"></select>
+                <select id="mode" required><option value="">Loading sources…</option></select>
               </div>
               <div class="field num-field">
                 <label for="n-posts" class="mono-label">Posts</label>
@@ -70,6 +79,7 @@
               </div>
               <p class="hint">Required columns: <code>post_url, commenter_name</code>. Optional: <code>commenter_profile_url, commenter_headline, comment_text</code>. Include headlines to provide context for ranking.</p>
             </div>
+            <p class="hint" id="charge-note"></p>
           </form>
 
       </div>
@@ -82,16 +92,23 @@
         <div class="stat"><span>Estimated cost</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M15 8h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9 M12 6v2m0 8v2"/></svg><strong id="summary-4">—</strong></div>
       </div>
       <div class="panel" id="signal-strip">
-        <div class="row space"><h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Pipeline status</h2><span id="signal-caption" role="status">Idle</span></div>
+        <div class="row space"><h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Pipeline status</h2><span id="elapsed" class="hidden" title="Elapsed in this browser since job submission"></span><span id="signal-caption" role="status">Idle</span></div>
         <div id="signal-grid"><ol id="stages"></ol></div>
-        <details id="progress-card" class="hidden"><summary>Run log</summary><pre id="log" class="console"></pre></details>
+        <details id="progress-card" class="hidden"><summary>Execution log <span id="log-count"></span></summary><pre id="log" class="console"></pre></details>
         <div class="row hidden" id="result-links"><a class="btn btn-primary btn-sm" href="#ranked-section">View ranked profiles →</a><a class="btn btn-outline btn-sm" href="#posts-section">View posts</a></div>
       </div>
+      <section id="analytics" class="hidden" aria-label="Run insights">
+        <div class="panel"><h2>Score distribution</h2><p class="sub">Profiles by relevance score</p><div id="distribution"></div></div>
+        <div class="panel"><h2>Personas</h2><p class="sub">Profiles by assigned persona</p><div id="personas"></div></div>
+        <div class="panel"><h2>Quality gates</h2><p class="sub">Recorded check outcomes</p><div id="gate-chart"></div></div>
+        <div class="panel"><h2>Stage timings</h2><p class="sub">Backend processing time in seconds</p><div id="timings"></div></div>
+      </section>
       <div class="panel" id="runtime"><h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>AI configuration</h2>
         <dl id="model-info"></dl><dl id="ollama-info" class="hidden"></dl>
       </div>
     </section>
-    <div id="empty-view" class="panel hidden"><h2>No run selected</h2><p>Choose a saved run above or start a discovery.</p><a href="#discover" class="btn btn-primary">Go to discovery</a></div>
+    <div id="empty-view" class="panel hidden">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M7 10h6m-3-3v6"/></svg><h2>No run selected</h2><p>Choose a saved run above or start a discovery.</p><a href="#discover" class="btn btn-primary">Go to discovery</a></div>
     <div id="results" class="hidden">
       <div class="container">
         <!-- 02 · DISCOVERED POSTS -->
@@ -125,19 +142,24 @@
             <div>
               <h2 class="section-title">Profile rankings</h2>
             </div>
-            <div class="downloads action-bar">
+            <details id="export-menu">
+              <summary class="btn btn-primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Export <span>⌄</span></summary>
+              <div class="downloads action-bar">
               <a data-kind="commenters" class="btn btn-outline btn-sm">CSV Ranked</a>
               <a data-kind="map" class="btn btn-outline btn-sm">CSV Traceability</a>
               <a data-kind="posts" class="btn btn-outline btn-sm">CSV Posts</a>
               <a data-kind="json" class="btn btn-outline btn-sm">JSON</a>
               <a data-kind="snapshot" class="btn btn-outline btn-sm">Raw Snapshot</a>
               <a data-kind="audit" class="btn btn-outline btn-sm">Audit Manifest</a>
-            </div>
+              </div>
+            </details>
           </div>
 
           <div class="toolbar">
             <input id="filter" type="search" aria-label="Search profiles" class="grow" placeholder="Search names, roles, schools or signals" />
             <select id="score-filter" aria-label="Filter by relevance"><option value="">All scores</option><option value="high">70 and above</option><option value="medium">40 to below 70</option><option value="low">Below 40</option></select>
+            <select id="mobile-sort" aria-label="Sort profiles"></select>
+            <button id="clear-filters" class="btn btn-outline btn-sm">Reset filters</button>
             <span class="sub" id="match-count" role="status"></span>
             <label class="toggle-check">
               <input type="checkbox" id="review-only" />
@@ -149,13 +171,13 @@
             <table id="people-table">
               <thead>
                 <tr>
-                  <th>Rank</th>
-                  <th>Relevance</th>
-                  <th>Profile</th>
-                  <th>Role · Org · Location</th>
-                  <th>School Indicators</th>
-                  <th>Explanation</th>
-                  <th>Posts</th>
+                  <th data-sort="rank">Rank</th>
+                  <th data-sort="relevance_score">Score</th>
+                  <th data-sort="name">Profile</th>
+                  <th data-sort="current_role">Role &amp; organisation</th>
+                  <th data-sort="persona">Persona</th>
+                  <th data-sort="posts">Posts</th>
+                  <th>Details</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -403,6 +425,14 @@
     </section>
   </main>
 
-  <script src="app.js?v=3"></script>
+  <dialog id="profile-drawer" aria-labelledby="drawer-name">
+    <div class="row space drawer-header">
+      <strong>Profile details</strong>
+      <button class="square" id="close-drawer" aria-label="Close profile" autofocus>✕</button>
+    </div>
+    <div id="drawer-body"></div>
+  </dialog>
+  <div id="notice" class="hidden" role="alert"><span></span><button aria-label="Dismiss notification">✕</button></div>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

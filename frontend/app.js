@@ -9,7 +9,13 @@ let ACCESS_TOKEN = sessionStorage.getItem("edxso_token") || "";
 const _fetch = window.fetch.bind(window);
 window.fetch = async (url, opts = {}) => {
   opts.headers = { ...(opts.headers || {}), ...(ACCESS_TOKEN ? { "X-Access-Token": ACCESS_TOKEN } : {}) };
-  const res = await _fetch(url, opts);
+  let res;
+  try {
+    res = await _fetch(url, opts);
+  } catch (err) {
+    notify("Connection failed. Check your network and try again.");
+    throw err;
+  }
   if (res.status === 401) {
     const t = prompt("This deployment is protected. Enter access token:");
     if (t) {
@@ -26,7 +32,7 @@ document.addEventListener("click", async (e) => {
   if (!a || !ACCESS_TOKEN) return;
   e.preventDefault();
   const res = await window.fetch(a.getAttribute("href"));
-  if (!res.ok) return alert("Download failed");
+  if (!res.ok) return notify("Download failed");
   const cd = res.headers.get("content-disposition") || "";
   const name = (cd.match(/filename="?([^";]+)"?/) || [])[1] || "download";
   const link = document.createElement("a");
@@ -38,6 +44,67 @@ document.addEventListener("click", async (e) => {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let CONFIG = {};
+let notificationTimer;
+function notify(message) {
+  const el = $("#notice");
+  el.querySelector("span").textContent = Array.isArray(message) ? message.map(x => x.msg).join(" · ") : message;
+  el.classList.remove("hidden");
+  clearTimeout(notificationTimer);
+  notificationTimer = setTimeout(() => el.classList.add("hidden"), 8000);
+}
+$("#notice button").onclick = () => $("#notice").classList.add("hidden");
+
+function preference(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem("edxso_" + key);
+    localStorage.setItem("edxso_" + key, value);
+  } catch { /* Storage can be disabled by the browser. */ }
+}
+
+const root = document.documentElement;
+function setTheme(dark) {
+  root.dataset.theme = dark ? "dark" : "light";
+  $("#theme-toggle").setAttribute("aria-pressed", String(dark));
+  $("#theme-toggle").title = dark ? "Switch to light theme" : "Switch to dark theme";
+}
+setTheme(preference("theme") === "dark");
+$("#theme-toggle").onclick = () => {
+  setTheme(root.dataset.theme !== "dark");
+  preference("theme", root.dataset.theme);
+};
+function setCollapsed(collapsed) {
+  root.classList.toggle("collapsed", collapsed);
+  const btn = $("#sidebar-toggle");
+  btn.setAttribute("aria-expanded", String(!collapsed));
+  btn.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  btn.setAttribute("aria-label", btn.title);
+}
+setCollapsed(preference("collapsed") === "true");
+$("#sidebar-toggle").onclick = () => {
+  setCollapsed(!root.classList.contains("collapsed"));
+  preference("collapsed", String(root.classList.contains("collapsed")));
+};
+document.querySelectorAll("aside a").forEach(a => {
+  a.title = a.textContent.trim();
+  a.setAttribute("aria-label", a.title);
+});
+const drawer = $("#profile-drawer");
+const exportsMenu = $("#export-menu");
+$("#close-drawer").onclick = () => drawer.close();
+drawer.addEventListener("close", () => {
+  if (!drawer.open) $("#drawer-body").replaceChildren();
+});
+document.addEventListener("click", e => {
+  if (!e.target.closest("#export-menu summary")) exportsMenu.open = false;
+  if (e.target === drawer && e.clientX < drawer.getBoundingClientRect().left) drawer.close();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && exportsMenu.open) {
+    exportsMenu.open = false;
+    exportsMenu.querySelector("summary").focus();
+  }
+});
+
 const nav = [...document.querySelectorAll("nav a")];
 const views = nav.map(a => $(a.hash));
 const available = (v, suffix = "") => Number.isFinite(v) ? v.toLocaleString("en-US", {maximumFractionDigits: 6}) + suffix : "—";
@@ -46,6 +113,8 @@ const safeUrl = value => /^https?:\/\//i.test(value || "") ? esc(value) : "#";
 const synthetic = r => r.is_test_data || r.data_source === "test_dataset";
 
 function showPage() {
+  if (drawer.open) drawer.close();
+  exportsMenu.open = false;
   const link = nav.find(a => a.hash === location.hash) || nav[0];
   const page = $(link.hash);
   nav.forEach(a => a === link ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
@@ -54,6 +123,9 @@ function showPage() {
   const noQuality = page.id === "trust-card" && RESULT && !RESULT.trust?.quality;
   $("#empty-view").classList.toggle("hidden", !needsRun || (!!RESULT && !noQuality));
   $("#empty-view h2").textContent = noQuality ? "No audit data for this run" : JOB ? "Discovery in progress" : "No run selected";
+  $("#empty-view p").textContent = JOB ? "Follow the pipeline in Discovery." :
+    noQuality ? "Select another saved run to inspect its quality gates." :
+    "Open a saved run or start with the synthetic dataset to explore " + link.textContent.toLowerCase() + ".";
   $("#results").classList.toggle("hidden", !needsRun || !RESULT || !!noQuality);
   views.forEach(el => el.classList.toggle("hidden", el !== page));
   window.scrollTo(0, 0);
@@ -83,7 +155,51 @@ function drawStages(job, result) {
   }).join("");
 }
 
+function renderCharts(r) {
+  $("#analytics").classList.toggle("hidden", !r);
+  if (!r) return;
+  const empty = message => `<p class="chart-empty">${esc(message)}</p>`;
+  const bars = (entries, suffix = "") => {
+    const max = Math.max(0, ...entries.map(([, value]) => value));
+    return entries.map(([label, value]) => `<div class="chart-row" title="${esc(label)} · ${available(value, suffix)}">
+      <span>${esc(label)}</span><i><b style="width:${max ? value / max * 100 : 0}%"></b></i>
+      <strong>${available(value, suffix)}</strong></div>`).join("");
+  };
+  const scores = r.commenters.map(c => c.relevance_score).filter(v => Number.isFinite(v) && v >= 0 && v <= 100);
+  const bins = [0, 0, 0, 0, 0];
+  const personas = new Map();
+  for (const score of scores) bins[Math.min(4, Math.floor(score / 20))]++;
+  for (const c of r.commenters) {
+    const name = c.persona || "Unassigned";
+    personas.set(name, (personas.get(name) || 0) + 1);
+  }
+  $("#distribution").innerHTML = scores.length ? bins.map((n, i) => {
+    const label = i === 4 ? "80–100" : `${i * 20}–<${i * 20 + 20}`;
+    return `<div title="${label} points · ${n} profiles"><strong>${n}</strong>
+      <i style="height:${n / Math.max(...bins) * 70}%"></i><span>${esc(label)}</span></div>`;
+  }).join("") : empty("No scored profiles in this run.");
+  $("#personas").innerHTML = personas.size ? bars([...personas].sort((a,b) => b[1]-a[1])) : empty("No profiles to group.");
+  const timings = r.trust?.stage_timings_sec || {};
+  const times = CONFIG.stages.map(stage => [stage, timings[stage]]).filter(([,v]) => Number.isFinite(v));
+  $("#timings").innerHTML = times.length ? bars(times, "s") : empty("Stage timings unavailable.");
+  const gates = r.trust?.quality?.gates || [];
+  const colors = {pass:"var(--green)", warn:"#e5a039", fail:"#e55a69", skip:"var(--muted)"};
+  let offset = 0, rings = "", legend = "";
+  for (const [status,color] of Object.entries(colors)) {
+    const count = gates.filter(g => g.status === status).length;
+    if (count) {
+      rings += `<circle cx="60" cy="60" r="49" stroke="${color}" pathLength="${gates.length}"
+        stroke-dasharray="${count} ${gates.length}" stroke-dashoffset="${-offset}"/>`;
+      offset += count;
+    }
+    legend += `<div><i style="background:${color}"></i>${status}<strong>${count}</strong></div>`;
+  }
+  $("#gate-chart").innerHTML = gates.length ? `<div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true">${rings}</svg>
+    <strong>${gates.length}</strong>checks</div><div class="legend">${legend}</div>` : empty("No checks recorded.");
+}
+
 function overview(r) {
+  renderCharts(r);
   const quality = r?.trust?.quality;
   const stats = [r?.posts.length, r?.commenters.length,
     quality?.counts?.pass != null && quality.gates?.length ? `${quality.counts.pass} / ${quality.gates.length}` : "—",
@@ -128,18 +244,26 @@ async function init() {
   }
   const labels = {apify:"Apify search", urls:"Post URLs via Apify", test:"Synthetic dataset", upload:"Upload CSV or JSON"};
   $("#mode").innerHTML = Object.entries(cfg.modes)
-    .map(([k, v]) => `<option value="${esc(k)}" ${k === cfg.default_mode ? "selected" : ""}>${esc(labels[k] || v)}</option>`).join("");
+    .map(([k, v]) => `<option value="${esc(k)}" ${k === "test" ? "selected" : ""}>${esc(labels[k] || v)}</option>`).join("");
+  $("#mode").value = "test";
   $("#mode").addEventListener("change", toggleMode);
   toggleMode();
   drawStages();
   overview();
   $("#run-btn").disabled = false;
-  await loadHistory();
+  try {
+    await loadHistory();
+  } catch {
+    $("#history-select").options[0].text = "Saved runs unavailable";
+    notify("Could not load saved runs. Reload to retry.");
+  }
   await loadBenchmark();
 }
 
 async function loadHistory() {
-  HISTORY = await (await fetch("/api/history")).json();
+  const response = await fetch("/api/history");
+  if (!response.ok) throw Error("Saved runs unavailable. Reload to retry.");
+  HISTORY = await response.json();
   const sel = $("#history-select");
   sel.innerHTML = `<option value="">Select a run (${HISTORY.length})</option>` +
     HISTORY.map((h) => {
@@ -149,16 +273,27 @@ async function loadHistory() {
       return `<option value="${esc(h.run_id)}">${esc(h.run_id)} · “${esc(h.phrase)}” (${esc(tag)}, ${h.commenters_count}${esc(q)}${ver})</option>`;
     }).join("");
   const latestBtn = $("#load-latest-btn");
+  if (RESULT) sel.value = RESULT.run_id;
   if (HISTORY.length) {
     latestBtn.classList.remove("hidden");
   }
 }
 
 async function openHistoryRun(runId) {
-  if (!runId || JOB) return;
-  const response = await fetch(`/api/history/${encodeURIComponent(runId)}`);
-  if (!response.ok) return alert("Unable to load saved run.");
-  const data = await response.json();
+  if (!runId || JOB || $(".deck-history").hasAttribute("aria-busy")) return;
+  const header = $(".deck-history");
+  header.setAttribute("aria-busy", "true");
+  let data;
+  try {
+    const response = await fetch(`/api/history/${encodeURIComponent(runId)}`);
+    if (!response.ok) throw Error("Could not load this saved run.");
+    data = await response.json();
+  } catch {
+    $("#history-select").value = RESULT?.run_id || "";
+    return notify("Could not load this saved run. Try again.");
+  } finally {
+    header.removeAttribute("aria-busy");
+  }
   if (JOB) return;
   $("#progress-card").classList.add("hidden");
   $("#history-select").value = runId;
@@ -178,6 +313,8 @@ $("#load-latest-btn").addEventListener("click", () => {
 
 function toggleMode() {
   const m = $("#mode").value;
+  $("#charge-note").textContent = m === "test" ? "Synthetic posts and profiles. Configured AI services may incur charges." :
+    m === "upload" ? "Only upload data you are authorised to process." : "This source uses Apify. Provider charges may apply.";
   $("#mode-note").textContent = m === "test" ? "Synthetic data" : m === "upload" ? "User upload" : "Apify data";
   $("#mode-note").classList.toggle("test", m === "test");
   $("#urls-box").classList.toggle("hidden", m !== "urls");
@@ -186,27 +323,56 @@ function toggleMode() {
 
 $("#run-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (JOB || $("#run-btn").disabled) return;
   const mode = $("#mode").value;
-  const phrase = $("#phrase").value;
-  let res;
-  if (mode === "upload") {
-    const f = $("#upload-file").files[0];
-    if (!f) return alert("Choose a JSON/CSV file");
-    const fd = new FormData();
-    fd.append("phrase", phrase);
-    fd.append("file", f);
-    res = await fetch("/api/runs/upload", { method: "POST", body: fd });
-  } else {
-    const body = { phrase, mode, n_posts: +$("#n-posts").value || 5 };
-    if (mode === "urls") body.post_urls = $("#post-urls").value.split(/\s+/).filter(Boolean);
-    res = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!mode) return notify("Choose a data source.");
+  $("#run-btn").disabled = true;
+  $("#run-btn").setAttribute("aria-busy", "true");
+  try {
+    const phrase = $("#phrase").value;
+    let res;
+    if (mode === "upload") {
+      const f = $("#upload-file").files[0];
+      if (!f) return notify("Choose a JSON/CSV file");
+      const fd = new FormData();
+      fd.append("phrase", phrase);
+      fd.append("file", f);
+      res = await fetch("/api/runs/upload", { method: "POST", body: fd });
+    } else {
+      const body = { phrase, mode, n_posts: +$("#n-posts").value || 5 };
+      if (mode === "urls") body.post_urls = $("#post-urls").value.split(/\s+/).filter(Boolean);
+      res = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    }
+    const data = await res.json();
+    if (!res.ok) return notify(data.detail || "Failed to start run");
+    startPolling(data.job_id);
+  } catch {
+    notify("Could not confirm job submission. Check saved runs before retrying.");
+  } finally {
+    $("#run-btn").disabled = !!JOB;
+    $("#run-btn").removeAttribute("aria-busy");
   }
-  const data = await res.json();
-  if (!res.ok) return alert(data.detail || "Failed to start run");
-  startPolling(data.job_id);
 });
 
+let clock;
+function stopClock() {
+  clearInterval(clock);
+  $("#elapsed").classList.add("hidden");
+  $("#run-btn").classList.remove("running");
+}
 function startPolling(jobId) {
+  stopClock();
+  const started = performance.now();
+  const tick = () => {
+    const seconds = Math.floor((performance.now() - started) / 1000);
+    $("#elapsed").textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,"0")} elapsed`;
+  };
+  tick();
+  clock = setInterval(tick, 1000);
+  $("#elapsed").classList.remove("hidden");
+  $("#run-btn").classList.add("running");
+  $("#log-count").textContent = "";
+  $("#progress-card").open = false;
   JOB = jobId;
   RESULT = null;
   $("#banner").replaceChildren();
@@ -224,23 +390,39 @@ function startPolling(jobId) {
 }
 
 async function poll(id) {
+  if (JOB !== id) return;
   try {
     const res = await fetch(`/api/runs/${encodeURIComponent(id)}`);
     if (!res.ok) throw Error("Could not retrieve job status. Check saved runs.");
     const j = await res.json();
     if (JOB !== id) return;
+    $("#log-count").textContent = "· " + j.log.length;
+    const log = $("#log");
+    const follow = log.scrollHeight - log.clientHeight - log.scrollTop < 20;
     $("#log").textContent = j.log.map(l => `[${l.stage}] ${l.message}`).join("\n") + (j.error ? `\nERROR: ${j.error}` : "");
+    if (follow) log.scrollTop = log.scrollHeight;
     drawStages(j, j.result);
     if (j.status === "running") return setTimeout(() => poll(id), 1000);
+    stopClock();
     JOB = null;
     if (j.status === "done") {
       render(j.result);
       $("#verify-result").classList.add("hidden");
-      await loadHistory();
-      $("#history-select").value = j.result.run_id;
-    } else overview();
+      try {
+        await loadHistory();
+      } catch {
+        notify("Discovery completed, but saved runs could not be refreshed.");
+      }
+    } else {
+      overview();
+      $("#progress-card").open = true;
+      notify(j.error || "Discovery stopped. See the execution log.");
+    }
   } catch (err) {
     JOB = null;
+    stopClock();
+    drawStages();
+    notify(err.message);
     $("#signal-caption").textContent = err.message;
     overview(RESULT);
   }
@@ -267,46 +449,8 @@ function render(r) {
       <td class="snip">${esc(p.snippet)}</td>
       <td class="num rank-num">${count(p.post_id)}</td>
     </tr>`)
-    .join("");
+    .join("") || '<tr><td colspan="6">No posts returned for this run.</td></tr>';
 
-  const label = Object.fromEntries(r.posts.map((p, i) => [p.post_id, `P${i + 1}`]));
-  window.renderPeople = (q = $("#filter").value) => {
-    q = q.toLowerCase();
-    const reviewOnly = $("#review-only").checked;
-    const band = $("#score-filter").value;
-    const matches = r.commenters
-      .filter((c) => !q || JSON.stringify(c).toLowerCase().includes(q))
-      .filter(c => !reviewOnly || c.needs_review)
-      .filter(c => !band || band === (c.relevance_score >= 70 ? "high" : c.relevance_score >= 40 ? "medium" : "low"));
-    $("#match-count").textContent = matches.length + " of " + r.commenters.length;
-    $("#people-table tbody").innerHTML = matches
-      .map((c) => {
-        const llmPct = c.llm_score == null ? "—" : Math.round(c.llm_score * 100);
-        const embPct = Math.round(c.embedding_score * 100);
-        const rulPct = Math.round(c.rule_score * 100);
-        return `<tr class="${c.needs_review ? "review-row" : ""}">
-          <td><span class="rank-num">${String(c.rank).padStart(2, "0")}</span></td>
-          <td>
-            <div class="score-readout ${c.relevance_score >= 70 ? "hi" : c.relevance_score >= 40 ? "mid" : "lo"}">${c.relevance_score.toFixed(1)}</div>
-            <meter min="0" max="100" value="${Number(c.relevance_score)}" aria-label="Relevance out of 100"></meter>
-            <div class="sub breakdown">LLM ${llmPct} · Emb ${embPct} · Rules ${rulPct}</div>
-            ${trustBadges(c)}
-          </td>
-          <td>
-            ${c.profile_url ? `<a class="person-link" href="${safeUrl(c.profile_url)}" target="_blank" rel="noopener noreferrer">${esc(c.name)}</a>` : `<span class="person-link">${esc(c.name)}</span>`}
-            <div class="sub">${esc(c.headline || "—")}</div>
-          </td>
-          <td>
-            <div>${esc([c.current_role, c.organisation, c.location].filter(Boolean).join(" · ") || "—")}</div>
-            <div class="sub">${esc(c.persona)}</div>
-          </td>
-          <td>${(c.indicators || []).map((x) => `<span class="tag">${esc(x)}</span>`).join("") || `<span class="sub">—</span>`}</td>
-          <td class="snip">${esc(c.explanation)}</td>
-          <td>${c.commented_on_post_ids.map((pid, k) => `<a class="post-chip" href="${safeUrl(c.commented_on_post_urls[k])}" target="_blank" rel="noopener noreferrer">${esc(label[pid] || pid)}</a>`).join("")}</td>
-        </tr>`;
-      })
-      .join("") || '<tr><td colspan="7">No profiles match the current filters.</td></tr>';
-  };
   renderPeople();
   $("#methods").textContent = JSON.stringify({
     phrase: r.phrase, source: r.data_source, posts: r.posts.length,
@@ -324,9 +468,102 @@ function render(r) {
   showPage();
 }
 
-$("#score-filter").addEventListener("change", () => window.renderPeople?.());
-$("#filter").addEventListener("input", (e) => window.renderPeople && renderPeople(e.target.value));
-$("#review-only").addEventListener("change", () => window.renderPeople && renderPeople($("#filter").value));
+let sortKey = "rank", direction = 1;
+const headers = [...document.querySelectorAll("#people-table th[data-sort]")];
+headers.forEach(th => {
+  const key = th.dataset.sort;
+  const label = th.textContent;
+  th.innerHTML = `<button type="button" title="Sort by ${esc(label)}">${esc(label)}</button>`;
+  th.querySelector("button").onclick = () => {
+    direction = sortKey === key ? -direction : ["relevance_score", "posts"].includes(key) ? -1 : 1;
+    sortKey = key;
+    renderPeople();
+  };
+  for (const d of [1,-1]) $("#mobile-sort").add(new Option(label + (d === 1 ? " ↑" : " ↓"), key + ":" + d));
+});
+$("#mobile-sort").onchange = e => {
+  const [key, order] = e.target.value.split(":");
+  sortKey = key;
+  direction = Number(order);
+  renderPeople();
+};
+function postLinks(c) {
+  return c.commented_on_post_ids.map((pid,k) => {
+    const i = RESULT.posts.findIndex(p => p.post_id === pid);
+    const label = i < 0 ? esc(pid) : "P" + (i+1);
+    const url = safeUrl(c.commented_on_post_urls?.[k] || RESULT.posts[i]?.url);
+    return url === "#" ? label : `<a class="post-chip" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  }).join(" ") || "—";
+}
+
+function renderPeople() {
+  if (!RESULT) return;
+  const people = RESULT.commenters;
+  $("#ranked-section .table-wrap").scrollTop = 0;
+  const q = $("#filter").value.trim().toLowerCase();
+  const band = $("#score-filter").value;
+  const value = c => sortKey === "posts" ? c.commented_on_post_ids.length : c[sortKey] ?? "";
+  const matches = people.map((c,index) => ({c,index}))
+    .filter(({c}) => !q || JSON.stringify(c).toLowerCase().includes(q))
+    .filter(({c}) => !$("#review-only").checked || c.needs_review)
+    .filter(({c}) => !band || band === (c.relevance_score >= 70 ? "high" : c.relevance_score >= 40 ? "medium" : "low"))
+    .sort((a,b) => {
+      const left = value(a.c), right = value(b.c);
+      const diff = typeof left === "number" ? left - right : left.localeCompare(right, undefined, {sensitivity:"base"});
+      return direction * diff || a.index - b.index;
+    });
+  headers.forEach(th => th.setAttribute("aria-sort", th.dataset.sort !== sortKey ? "none" : direction === 1 ? "ascending" : "descending"));
+  $("#mobile-sort").value = sortKey + ":" + direction;
+  $("#match-count").textContent = matches.length + " of " + people.length;
+  $("#people-table tbody").innerHTML = matches.map(({c,index}) => {
+    const score = c.relevance_score;
+    const meta = [c.organisation, c.location].filter(Boolean).join(" · ");
+    return `<tr data-index="${index}" class="${c.needs_review ? "review-row" : ""}">
+      <td class="rank-num">${esc(c.rank)}</td>
+      <td><strong class="score-readout ${score >= 70 ? "hi" : score >= 40 ? "mid" : "lo"}">${available(score)}</strong>
+        <meter min="0" max="100" value="${Number(score)}" aria-label="Relevance out of 100"></meter></td>
+      <td><button class="profile-name" aria-haspopup="dialog">${esc(c.name)}</button>
+        <div class="sub compact" title="${esc(c.headline)}">${esc(c.headline || "—")}</div>${trustBadges(c)}</td>
+      <td><div class="compact">${esc(c.current_role || "—")}</div><div class="sub compact" title="${esc(meta)}">${esc(meta)}</div></td>
+      <td><span class="compact" title="${esc(c.persona)}">${esc(c.persona || "—")}</span></td>
+      <td>${postLinks(c)}</td>
+      <td><button class="square" aria-label="Details for ${esc(c.name)}" aria-haspopup="dialog" title="View scores and evidence">→</button></td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="7">${people.length ? "No matches. Reset the filters or try another search." : "No profiles were returned for this run."}</td></tr>`;
+}
+
+$("#people-table tbody").onclick = e => {
+  const tr = e.target.closest("tr[data-index]");
+  if (!tr || e.target.closest("a")) return;
+  const c = RESULT.commenters[Number(tr.dataset.index)];
+  const fields = [["Role", c.current_role], ["Organisation", c.organisation], ["Location", c.location], ["Persona", c.persona]];
+  const scores = [["LLM", c.llm_score],["Embeddings", c.embedding_score],["Rules", c.rule_score]];
+  const list = values => (values || []).map(v => `<li>${esc(v)}</li>`).join("");
+  $("#drawer-body").innerHTML = `
+    <div class="eyebrow">${synthetic(RESULT) ? "Synthetic profile" : esc(RESULT.data_source)} · Rank ${esc(c.rank)}</div>
+    <h2 id="drawer-name">${esc(c.name)}</h2><p>${esc(c.headline)}</p>
+    ${safeUrl(c.profile_url) !== "#" ? `<a href="${safeUrl(c.profile_url)}" target="_blank" rel="noopener noreferrer">Open profile ↗</a>` : ""}
+    <h3>Relevance · ${available(c.relevance_score)} / 100</h3>
+    <dl>${scores.map(([k,v]) => `<div><dt>${k}</dt><dd>${Number.isFinite(v) ? available(Math.round(v*100)) : "—"}</dd></div>`).join("")}</dl>
+    <h3>Explanation</h3><p>${esc(c.explanation || "No explanation recorded.")}</p>
+    <dl class="identity">${fields.map(([k,v]) => `<div><dt>${k}</dt><dd>${esc(v || "—")}</dd></div>`).join("")}</dl>
+    <h3>School indicators</h3>${(c.indicators || []).map(v => `<span class="tag">${esc(v)}</span>`).join("") || "None recorded"}
+    <h3>Source posts</h3>${postLinks(c)}
+    ${c.comments?.length ? `<details><summary>Comments (${c.comments.length})</summary><ul>${list(c.comments)}</ul></details>` : ""}
+    <h3>Review</h3>${trustBadges(c) || "No flags recorded"}
+    <ul>${list(c.review_reasons)}${list(c.flags)}</ul>
+    ${c.dropped_claims?.length ? `<details><summary>Rejected claims</summary><ul>${list(c.dropped_claims)}</ul></details>` : ""}`;
+  drawer.showModal();
+  drawer.scrollTop = 0;
+};
+$("#score-filter").addEventListener("change", renderPeople);
+$("#filter").addEventListener("input", renderPeople);
+$("#review-only").addEventListener("change", renderPeople);
+$("#clear-filters").onclick = () => {
+  $("#filter").value = $("#score-filter").value = "";
+  $("#review-only").checked = false;
+  renderPeople();
+};
 
 function trustBadges(c) {
   const out = [];
@@ -413,8 +650,9 @@ function showIntegrity(res) {
 
 $("#integrity-btn").addEventListener("click", async () => {
   if (!RESULT) return;
-  const res = await (await fetch(`/api/history/${encodeURIComponent(RESULT.run_id)}/integrity`)).json();
-  showIntegrity(res);
+  const response = await fetch(`/api/history/${encodeURIComponent(RESULT.run_id)}/integrity`);
+  if (!response.ok) return notify("Unable to verify this run. Please retry.");
+  showIntegrity(await response.json());
 });
 
 $("#replay-btn").addEventListener("click", async () => {
@@ -431,7 +669,7 @@ $("#replay-btn").addEventListener("click", async () => {
     body: JSON.stringify(body),
   });
   const data = await res.json();
-  if (!res.ok) return alert(data.detail || "Replay failed");
+  if (!res.ok) return notify(data.detail || "Replay failed");
   startPolling(data.job_id);
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
@@ -498,8 +736,8 @@ $("#ss-extract-btn").addEventListener("click", async () => {
   if ($("#ss-extract-btn").disabled) return;
   const postUrl = ($("#ss-post-url").value || $("#ss-post-select").value || "").trim();
   const files = $("#ss-files").files;
-  if (!postUrl) return alert("Choose a post or enter its LinkedIn URL.");
-  if (!files || !files.length) return alert("Select one or more LinkedIn comment screenshots.");
+  if (!postUrl) return notify("Choose a post or enter its LinkedIn URL.");
+  if (!files || !files.length) return notify("Select one or more LinkedIn comment screenshots.");
   const fd = new FormData();
   fd.append("post_url", postUrl);
   for (const f of files) fd.append("files", f);
@@ -514,6 +752,7 @@ $("#ss-extract-btn").addEventListener("click", async () => {
     $("#ss-status").textContent = `Extracted ${data.rows.length} commenter(s). Review below, then click Verify.`;
     $("#ss-files").value = "";
   } catch (err) {
+    notify(err.message);
     $("#ss-status").textContent = `Error: ${err.message}`;
   } finally {
     $("#ss-extract-btn").disabled = false;
@@ -521,9 +760,9 @@ $("#ss-extract-btn").addEventListener("click", async () => {
 });
 
 $("#verify-csv-btn").addEventListener("click", async () => {
-  if (!RESULT) return alert("Run or load a pipeline result first.");
+  if (!RESULT) return notify("Run or load a pipeline result first.");
   const f = $("#verify-csv-file").files[0];
-  if (!f) return alert("Choose a CSV file first.");
+  if (!f) return notify("Choose a CSV file first.");
   const fd = new FormData();
   fd.append("run_id", RESULT.run_id);
   fd.append("file", f);
@@ -539,6 +778,7 @@ $("#verify-csv-btn").addEventListener("click", async () => {
     $("#csv-status").textContent = `Verified ${MANUAL_ROWS.length} rows.`;
     loadHistory();
   } catch (err) {
+    notify(err.message);
     $("#csv-status").textContent = `Error: ${err.message}`;
   } finally {
     $("#verify-csv-btn").disabled = false;
@@ -547,9 +787,9 @@ $("#verify-csv-btn").addEventListener("click", async () => {
 
 $("#paste-add-btn").addEventListener("click", () => {
   const postUrl = ($("#paste-post-url").value || $("#paste-post-select").value || "").trim();
-  if (!postUrl) return alert("Choose a post or paste its LinkedIn URL.");
+  if (!postUrl) return notify("Choose a post or paste its LinkedIn URL.");
   const lines = $("#paste-lines").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return alert("Paste at least one commenter line.");
+  if (!lines.length) return notify("Paste at least one commenter line.");
   for (const line of lines) {
     const [name = "", headline = "", profileUrl = "", comment = ""] = line.split("|").map((x) => x.trim());
     if (!name) continue;
@@ -577,7 +817,7 @@ $("#clear-manual-btn").addEventListener("click", () => {
 });
 
 $("#export-manual-csv-btn").addEventListener("click", () => {
-  if (!MANUAL_ROWS.length) return alert("No manual rows to export.");
+  if (!MANUAL_ROWS.length) return notify("No manual rows to export.");
   const cols = ["post_url", "commenter_name", "commenter_profile_url", "commenter_headline", "comment_text"];
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const csv = [cols.join(","), ...MANUAL_ROWS.map((r) => cols.map((c) => q(r[c])).join(","))].join("\n");
@@ -589,9 +829,9 @@ $("#export-manual-csv-btn").addEventListener("click", () => {
 });
 
 $("#run-verify-btn").addEventListener("click", async () => {
-  if (!RESULT) return alert("Load or run a pipeline result first.");
+  if (!RESULT) return notify("Load or run a pipeline result first.");
   const valid = MANUAL_ROWS.filter((r) => r.post_url && r.commenter_name);
-  if (!valid.length) return alert("Add at least one manual commenter row first.");
+  if (!valid.length) return notify("Add at least one manual commenter row first.");
   $("#run-verify-btn").disabled = true;
   $("#verify-status").textContent = "Comparing against pipeline…";
   try {
@@ -606,6 +846,7 @@ $("#run-verify-btn").addEventListener("click", async () => {
     $("#verify-status").textContent = "Saved verification_report.md to outputs/" + RESULT.run_id + "/";
     loadHistory();
   } catch (err) {
+    notify(err.message);
     $("#verify-status").textContent = `Error: ${err.message}`;
   } finally {
     $("#run-verify-btn").disabled = false;
@@ -614,7 +855,7 @@ $("#run-verify-btn").addEventListener("click", async () => {
 
 $("#run-manual-ai-btn").addEventListener("click", async () => {
   const valid = MANUAL_ROWS.filter((r) => r.post_url && r.commenter_name);
-  if (!valid.length) return alert("Add at least one manual commenter row first.");
+  if (!valid.length) return notify("Add at least one manual commenter row first.");
   const missingHeadlines = valid.filter((r) => !r.commenter_headline).length;
   if (missingHeadlines === valid.length && !confirm("None of your rows have headlines, so the AI will have little context to rank on. Continue anyway?")) {
     return;
@@ -625,7 +866,7 @@ $("#run-manual-ai-btn").addEventListener("click", async () => {
     body: JSON.stringify({ phrase: $("#phrase").value || RESULT?.phrase || "K12 B2B Sales", rows: valid }),
   });
   const data = await res.json();
-  if (!res.ok) return alert(data.detail || "Failed to start manual AI run");
+  if (!res.ok) return notify(data.detail || "Failed to start manual AI run");
   startPolling(data.job_id);
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
@@ -669,7 +910,8 @@ async function loadBenchmark() {
   try {
     const data = await (await fetch("/api/evaluation/latest")).json();
     if (data.exists && data.report) renderBenchmark(data.report);
-  } catch (_) {}
+    else $("#eval-status").textContent = "Run the benchmark to compare scoring methods.";
+  } catch { $("#eval-status").textContent = "Saved benchmark unavailable."; }
 }
 
 $("#run-eval-btn").addEventListener("click", async () => {
@@ -682,6 +924,7 @@ $("#run-eval-btn").addEventListener("click", async () => {
     renderBenchmark(data.report);
     $("#eval-status").textContent = "Benchmark complete · saved to outputs/benchmark_report.md";
   } catch (err) {
+    notify(err.message);
     $("#eval-status").textContent = `Error: ${err.message}`;
   } finally {
     $("#run-eval-btn").disabled = false;
@@ -719,4 +962,4 @@ function renderBenchmark(rep) {
   }).join("");
 }
 
-init().catch(err => { $("#signal-caption").textContent = err.message; });
+init().catch(err => { notify(err.message); $("#signal-caption").textContent = err.message; });
