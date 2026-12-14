@@ -1,23 +1,48 @@
-# EDXSO · LinkedIn School Influencer Discovery Tool
+# EDXSO LinkedIn School Influencer Discovery Tool
 
-[![CI](https://github.com/granthx/k12-discovery-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/granthx/k12-discovery-engine/actions/workflows/ci.yml)
+**Repository** `linkedin-influencer-discovery`
 
-**Live Demo:** https://k12-discovery-engine.onrender.com/ *(hosted on Render Free tier — first load after idle may take ~30–50s to wake up)*
+**Author and Maintainer** Aditya Chauhan
 
-Starts from a **search phrase** (demo: **"K12 B2B Sales"**), finds **5 recent LinkedIn posts** on that topic,
-extracts **every commenter's profile link** (de-duplicated, with post traceability), then uses **AI (LLM +
-embeddings + explainable signals)** to rank commenters by relevance to EDXSO's school-network outreach.
+The tool finds LinkedIn posts for a search phrase, groups commenters across posts and ranks
+profiles for EDXSO’s school outreach. Each ranked profile links back to its source posts.
+The dashboard defaults to a labelled synthetic dataset. You can also use Apify, supply post
+URLs or upload an export. See the [technical note](TECHNICAL_NOTE.md) for the architecture
+and the [Author](#author) section for project attribution.
 
 ```
 Phrase Input → Post Discovery → Commenter Extraction → AI Analysis → Ranking → Results (UI + CSV/JSON)
 ```
 
-> **Data access is compliant by design.** LinkedIn has no public API for phrase-based post search or
-> comment retrieval, so this tool **does not scrape LinkedIn**. It uses a **licensed third-party provider
-> (Apify)**, **user-supplied post URLs**, **user-exported files**, or a **clearly labelled synthetic test
-> dataset**. See [TECHNICAL_NOTE.md](TECHNICAL_NOTE.md).
+## Local evaluation results
 
----
+The default hybrid ranking placed **10 high-value profiles in the first 10 positions** on
+the 30-profile synthetic benchmark. The dataset contains 12 high-value profiles, so those
+10 results account for 83.33% of all high-value profiles.
+
+| Configuration | NDCG@10 | Precision@10 | Recall@10 | Spearman correlation |
+| --- | ---: | ---: | ---: | ---: |
+| Hybrid (50% Ollama, 30% TF-IDF, 20% rules) | 1.000 | 100% | 83.33% | 0.8913 |
+
+- **Runtime** fell from 210.993s to 151.539s across two 15-profile synthetic discovery runs.
+  That saves 59.454s per run in this comparison, a **28.2% reduction**.
+- **Verification** passed all 39 automated tests and 11 manual functional checks.
+- **External API calls** were zero during local synthetic evaluation. The application used
+  local Ollama inference and recorded zero Apify actor runs and zero Gemini calls.
+
+These results measure ranking on fictional profiles. Rules alone matched the hybrid’s
+top-10 metrics. The benchmark does not establish performance on live data, extraction
+coverage or outreach success. Timing depends on hardware and workload. See the
+[technical note](TECHNICAL_NOTE.md#4-ranking-and-evaluation) for all configurations from
+`outputs/benchmark_report.json`.
+
+### Dashboard and profile review
+
+The redesigned dashboard supports dark mode, sortable profiles, a details drawer and
+charts for scores, personas, quality gates and stage timings. Headline evidence determines
+the final persona independently of the score. Grounding checks accept supported wording
+and remove unsupported claims. Ambiguous roles go to human review. The dashboard also
+shows aggregate Ollama token counts, model loading time and inference duration.
 
 ## Quick start (local)
 
@@ -28,7 +53,7 @@ python -m venv .venv
 .\.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 copy .env.example .env              # macOS/Linux: cp .env.example .env
-# edit .env → set APIFY_TOKEN and GEMINI_API_KEY
+# configure the providers you plan to use in .env
 python scripts/make_test_dataset.py # (re)creates the synthetic test dataset
 ```
 
@@ -41,11 +66,11 @@ uvicorn app.api:app --reload
 ### CLI
 ```powershell
 python cli.py "K12 B2B Sales"                       # auto: Apify if token set, else test dataset
-python cli.py "K12 B2B Sales" --mode apify          # real data via licensed provider
+python cli.py "K12 B2B Sales" --mode apify          # post search and comments via Apify
 python cli.py "K12 B2B Sales" --mode urls --url <post_url_1> --url <post_url_2> ...
 python cli.py "K12 B2B Sales" --mode upload --file my_export.csv
-python cli.py "K12 B2B Sales" --mode replay --from-run <run_id> --weights 0.5,0.3,0.2  # zero-cost replay
-python cli.py "K12 B2B Sales" --mode test           # labelled synthetic dataset (offline)
+python cli.py "K12 B2B Sales" --mode replay --from-run <run_id> --weights 0.5,0.3,0.2  # rescore a saved snapshot
+python cli.py "K12 B2B Sales" --mode test           # labelled synthetic dataset
 python scripts/run_benchmark.py                     # 30-profile ranking benchmark & ablation study
 ```
 
@@ -57,18 +82,33 @@ Every run writes to `outputs/<run_id>/`:
 | `posts.csv` | the 5 posts: URL, author, date, snippet, commenters extracted |
 | `commenters_ranked.csv` | ranked people: name, profile URL, role/org/location, indicators, score, explanation, post IDs/URLs |
 | `post_commenter_map.csv` | one row per (post, commenter) edge: explicit traceability |
-| `raw_snapshot.json` | immutable raw provider posts & comments for zero-cost replay |
+| `raw_snapshot.json` | saved provider posts and comments for replay |
 | `audit_manifest.json` | sealed SHA-256 hashes of raw inputs & exports, model/actor versions, stage timings |
 
 ## Keys
 
 | Variable | Where to get it | Needed for |
 |---|---|---|
-| `APIFY_TOKEN` | https://console.apify.com/settings/integrations (free tier credits) | real post search + comments |
-| `GEMINI_API_KEY` | https://aistudio.google.com/apikey (free) | LLM classification + embeddings |
+| `APIFY_TOKEN` | https://console.apify.com/settings/integrations | real post search + comments |
+| `GEMINI_API_KEY` | https://aistudio.google.com/apikey | LLM classification + embeddings |
 
-Without `GEMINI_API_KEY` the tool still ranks, using local TF-IDF semantic similarity plus rule signals.
-This is shown as `fallback` in the UI and exports.
+Gemini is the default AI provider. Without a Gemini key, that mode uses local TF-IDF and rules.
+
+### Local Ollama setup
+
+Run Ollama with Qwen3 4B available on the same host as the application. Use these settings
+for local classification with word and character TF-IDF similarity.
+
+```dotenv
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen3:4b
+OLLAMA_BATCH_SIZE=5
+```
+
+Select **Synthetic dataset** or pass `--mode test` for local input. Ollama mode does not
+fall back to Gemini. Screenshot extraction requires Gemini Vision. The `apify` and `urls`
+modes still contact Apify, and synthetic input alone does not disable a configured cloud model.
 
 ## Data modes
 
@@ -117,14 +157,14 @@ app/
   export.py            JSON/CSV exports with traceability
   api.py               FastAPI backend (+ serves frontend/)
   providers/           apify.py · manual.py · test_dataset.py
-  analysis/            signals.py (rules) · embeddings.py · llm.py · gemini.py · ranker.py · screenshot.py
+  analysis/            signals.py (rules) · embeddings.py · llm.py · gemini.py · ollama.py · personas.py · ranker.py · screenshot.py
   trust/               security.py · budget.py · privacy.py · injection.py · grounding.py · consistency.py · quality.py · snapshot.py
   evaluation/          metrics.py · benchmark.py (NDCG, P@K, MAP, Spearman & ablation study)
   verify.py            manual ground-truth extraction verifier
-frontend/              technical brutalist dark UI (index.html, app.js, styles.css)
+frontend/              responsive dashboard with light and dark themes (index.html, app.js, styles.css)
 data/                  test_dataset.json · eval_benchmark.json · manual_template.csv · suppression_list.txt
 scripts/               make_test_dataset.py · verify_extraction.py · run_benchmark.py
-tests/                 test_pipeline.py · test_trust.py · test_evaluation.py (run in GitHub Actions CI)
+tests/                 pipeline, provider, classification, persona, authentication and evaluation tests
 Dockerfile             non-root production container image
 cli.py
 ```
@@ -152,17 +192,29 @@ can omit browser origin headers. After `RATE_LIMIT_AUTH_PER_MIN` failed or missi
 `Retry-After`. Counters are in memory per worker. Configure shared limits at the proxy for
 multi-worker deployments.
 
-## Deploy (live URL)
+## Deployment
+
+Cloud hosting requires a Python web service, HTTPS, protected secrets and a writable
+output directory. Enable [HTTP Basic authentication](#website-and-api-authentication)
+before public access. Use persistent storage for saved runs and suppression records.
+The application stores jobs in memory, so use one worker unless job state is shared.
+
+For Ollama, provision enough memory and compute for Qwen3 4B and run Ollama in the
+application’s network namespace. The client accepts only loopback addresses. A cloud
+service cannot use Ollama on your laptop through `localhost`. The Docker image contains
+the web application only. If the host cannot run Ollama locally, select Gemini explicitly
+with a server-side key or use TF-IDF and rules without a key.
+
 
 **Option A — Render / Railway / Fly.io:**
 - Build: `pip install -r requirements.txt`
 - Start: `uvicorn app.api:app --host 0.0.0.0 --port $PORT`
 - Set provider credentials as needed and enable website authentication as described above.
 
-**Option B — Docker (one command):**
+**Option B — Docker**
 ```powershell
-docker build -t edxso-discovery .
-docker run --rm -p 127.0.0.1:8000:8000 --env-file .env edxso-discovery
+docker build -t linkedin-influencer-discovery .
+docker run --rm -p 127.0.0.1:8000:8000 --env-file .env linkedin-influencer-discovery
 ```
 
 ## Tests & CI
@@ -170,7 +222,7 @@ docker run --rm -p 127.0.0.1:8000:8000 --env-file .env edxso-discovery
 ```powershell
 python -m unittest discover -s tests -v
 ```
-GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the full test suite and a synthetic end-to-end CLI smoke test on every push and pull request.
+The local [CI workflow](.github/workflows/ci.yml) defines the test suite and a synthetic CLI smoke test.
 
 ## Responsible data handling & Trust layer (`app/trust/`)
 
@@ -185,3 +237,9 @@ GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the f
 - **Security & cost caps:** API keys sent via headers only (masked in logs), security headers + rate limits +
   optional Basic login and API token authentication, upload magic-byte checks, and per-run Apify/Gemini cost caps.
 - Verify all trust controls locally with `python -m unittest discover -s tests -v`.
+
+## Author
+
+**Author and Maintainer** Aditya Chauhan
+
+**Repository** `linkedin-influencer-discovery`
