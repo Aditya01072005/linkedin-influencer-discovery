@@ -57,7 +57,7 @@ class PersonaEmbedder:
         w = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, stop_words="english").fit(texts)
         c = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True).fit(texts)
         m = hstack([w.transform(texts), c.transform(texts)]).toarray().astype(np.float32)
-        self.method = "local:tfidf-word+char (fallback)"
+        self.method = "local:tfidf-word+char" + (" (fallback)" if self.gemini else "")
         return m, 8.0
 
     def score(self, profiles: List[str]) -> List[Tuple[float, str]]:

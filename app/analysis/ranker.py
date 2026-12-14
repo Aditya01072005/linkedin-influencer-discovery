@@ -12,6 +12,7 @@ from ..models import Commenter
 from .embeddings import PersonaEmbedder
 from .gemini import Gemini
 from .llm import classify
+from .ollama import Ollama
 from .signals import detect_indicators, parse_headline
 from ..trust.consistency import DISAGREEMENT_THRESHOLD, review_reasons
 from ..trust.grounding import check_claims
@@ -25,7 +26,7 @@ def _profile_text(c: Commenter) -> str:
     return f"{c.headline}. Comments: {comments}".strip()
 
 
-def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> Tuple[List[Commenter], Dict]:
+def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> Tuple[List[Commenter], Dict, Dict]:
     gemini = Gemini(s.gemini_api_key, s.gemini_model, s.gemini_embed_model) if s.has_gemini else None
     methods: Dict = {}
 
@@ -55,13 +56,16 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
 
     # 4) LLM classification (quarantined profiles are never sent to the model)
     llm_res: Dict[int, Dict] = {}
-    if gemini and commenters:
+    local = s.ai_provider == "ollama"
+    client = Ollama(s.ollama_base_url, s.ollama_model, s.ollama_timeout) if local else gemini
+    if client:
         people = [
             {"id": i, "name": c.name, "headline": c.headline, "comments": c.comments[:3]}
             for i, c in enumerate(commenters) if i not in quarantined
         ]
-        llm_res = classify(gemini, phrase, people) if people else {}
-        methods["llm"] = f"gemini:{s.gemini_model} ({len(llm_res)}/{len(people)} classified)"
+        llm_res = classify(client, phrase, people, batch=s.ollama_batch_size if local else 15)
+        model = s.ollama_model if local else s.gemini_model
+        methods["llm"] = f"{s.ai_provider}:{model} ({len(llm_res)}/{len(people)} classified)"
     else:
         methods["llm"] = "disabled (no GEMINI_API_KEY)"
 
@@ -88,7 +92,7 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
             c.explanation = r.get("explanation", "")
         wsum = sum(w for w, _ in parts) or 1
         base = 100 * sum(w * v for w, v in parts) / wsum
-        bonus = min(6, 3 * (len(c.commented_on_post_ids) - 1))
+        bonus = min(6, 3 * max(0, len(c.commented_on_post_ids) - 1))
         c.relevance_score = round(min(100.0, base + bonus), 1)
 
         if i in quarantined:

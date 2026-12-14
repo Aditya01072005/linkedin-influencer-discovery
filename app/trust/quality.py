@@ -165,7 +165,7 @@ def run_gates(*, phrase, mode, n_posts, posts, comments, commenters, methods, gu
         cov = round(llm_n / total, 3) if total else 1.0
         g.append(_gate("G10", "AI Analysis", "LLM classified every commenter", "pass" if cov >= 0.95 else "warn",
                        f"{llm_n}/{total} classified", cov))
-    emb_ok = "fallback" not in str(methods.get("embeddings", ""))
+    emb_ok = str(methods.get("embeddings", "")).startswith("gemini:")
     g.append(_gate("G11", "AI Analysis", "Semantic embeddings model active", "pass" if emb_ok else "warn",
                    str(methods.get("embeddings", ""))))
 
@@ -219,7 +219,7 @@ def build_manifest(*, result, settings, stage_timings, raw_posts, raw_comments, 
             "comments_actor": settings.apify_comments_actor if result.mode in ("apify", "urls") else None,
             "posted_limit": settings.apify_posted_limit if result.mode == "apify" else None,
         },
-        "models": {"llm": settings.gemini_model if settings.has_gemini else None,
+        "models": {"llm": settings.ollama_model if settings.ai_provider == "ollama" else (settings.gemini_model if settings.has_gemini else None),
                    "embeddings": settings.gemini_embed_model if settings.has_gemini else "local-tfidf"},
         "weights": {"llm": settings.w_llm, "embeddings": settings.w_embed, "rules": settings.w_rules},
         "stage_timings_sec": stage_timings,

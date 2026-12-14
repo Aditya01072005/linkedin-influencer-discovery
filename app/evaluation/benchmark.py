@@ -72,7 +72,7 @@ def run_benchmark(settings: Optional[Settings] = None, save: bool = True) -> Dic
         ("Embeddings only (semantic)", (0.0, 1.0, 0.0)),
     ]
     if has_llm:
-        configs.append(("LLM only (Gemini)", (1.0, 0.0, 0.0)))
+        configs.append(("LLM only (Ollama)" if s.ai_provider == "ollama" else "LLM only (Gemini)", (1.0, 0.0, 0.0)))
     configs += [
         ("Hybrid 50/30/20 (production)", (s.w_llm, s.w_embed, s.w_rules)),
         ("Hybrid 60/30/10", (0.6, 0.3, 0.1)),

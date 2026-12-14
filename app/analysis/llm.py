@@ -1,8 +1,8 @@
-"""LLM-based professional-context classification (Gemini, structured JSON output).
+"""LLM-based professional-context classification (structured JSON output).
 
 For each commenter the LLM reads headline + comment text and returns persona, a 0-100
 school-ecosystem fit score, indicators, parsed role/org/location, and a short explanation.
-Profiles are batched (15 per call) to stay inside free-tier rate limits.
+Profiles are batched to stay inside free-tier rate limits.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Dict, List
 
 from .embeddings import POSITIVE_PERSONAS
 from .gemini import Gemini
+from .ollama import Ollama
 from ..trust.injection import sanitize
 
 log = logging.getLogger(__name__)
@@ -81,9 +82,8 @@ def _render_people(chunk: List[Dict]) -> str:
     return "\n\n".join(blocks)
 
 
-def classify(gemini: Gemini, phrase: str, people: List[Dict], batch: int = 15) -> Dict[int, Dict]:
+def classify(client: Gemini | Ollama, phrase: str, people: List[Dict], batch: int = 15) -> Dict[int, Dict]:
     results: Dict[int, Dict] = {}
-    valid_ids = {int(p["id"]) for p in people}
     for i in range(0, len(people), batch):
         chunk = people[i : i + batch]
         prompt = PROMPT.format(
@@ -92,21 +92,29 @@ def classify(gemini: Gemini, phrase: str, people: List[Dict], batch: int = 15) -
             people=_render_people(chunk),
         )
         try:
-            rows = gemini.generate_json(prompt, SCHEMA)
-        except Exception as e:  # noqa: BLE001
-            log.warning("LLM classification failed for batch %s: %s", i // batch, e)
+            rows = client.generate_json(prompt, SCHEMA)
+            if not isinstance(rows, list):
+                raise ValueError("Expected a classification array")
+        except Exception as e:  # avoid logging response bodies or profile data
+            log.warning("%s classification failed for batch %s (%s)", type(client).__name__, i // batch, type(e).__name__)
             continue
-        for r in rows or []:
-            try:
-                rid = int(r["id"])
-                if rid not in valid_ids:  # output validation: ignore ids we never sent
-                    continue
-                r["score"] = max(0, min(100, int(r.get("score", 0))))
-                if r.get("persona") not in PERSONAS:
-                    r["persona"] = "Not a target"
-                r["explanation"] = sanitize(str(r.get("explanation", "")), 400)
-                r["indicators"] = [sanitize(str(x), 80) for x in (r.get("indicators") or [])][:8]
-                results[rid] = r
-            except (KeyError, ValueError, TypeError):
+        valid_ids = {p["id"] for p in chunk}
+        for r in rows:
+            if not isinstance(r, dict):
                 continue
+            rid, score = r.get("id"), r.get("score")
+            if type(rid) is not int or rid not in valid_ids or rid in results:
+                continue
+            if type(score) is not int or not 0 <= score <= 100 or r.get("persona") not in PERSONAS:
+                continue
+            if not isinstance(r.get("explanation"), str) or not isinstance(r.get("indicators"), list):
+                continue
+            if not all(isinstance(x, str) for x in r["indicators"]):
+                continue
+            fields = ("current_role", "organisation", "location")
+            if not all(isinstance(r.get(k, ""), str) for k in fields):
+                continue
+            r["explanation"] = sanitize(r["explanation"], 400)
+            r["indicators"] = [sanitize(x, 80) for x in r["indicators"][:8]]
+            results[rid] = r
     return results

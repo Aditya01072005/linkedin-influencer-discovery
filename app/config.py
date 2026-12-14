@@ -44,13 +44,25 @@ class Settings:
 
     output_dir: Path = field(default_factory=lambda: ROOT / os.getenv("OUTPUT_DIR", "outputs"))
 
+    ai_provider: str = field(default_factory=lambda: os.getenv("AI_PROVIDER", "gemini").strip().lower())
+    ollama_base_url: str = field(default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip())
+    ollama_model: str = field(default_factory=lambda: os.getenv("OLLAMA_MODEL", "qwen3:4b").strip())
+    ollama_timeout: float = field(default_factory=lambda: _f("OLLAMA_TIMEOUT", 120))
+    ollama_batch_size: int = field(default_factory=lambda: int(os.getenv("OLLAMA_BATCH_SIZE", "3")))
+
+    def __post_init__(self) -> None:
+        if self.ai_provider not in ("gemini", "ollama"):
+            raise ValueError("AI_PROVIDER must be gemini or ollama")
+        if self.ai_provider == "ollama" and (self.ollama_batch_size < 1 or self.ollama_timeout <= 0):
+            raise ValueError("OLLAMA_BATCH_SIZE and OLLAMA_TIMEOUT must be positive")
+
     @property
     def has_apify(self) -> bool:
         return bool(self.apify_token)
 
     @property
     def has_gemini(self) -> bool:
-        return bool(self.gemini_api_key)
+        return self.ai_provider == "gemini" and bool(self.gemini_api_key)
 
 
 def get_settings() -> Settings:

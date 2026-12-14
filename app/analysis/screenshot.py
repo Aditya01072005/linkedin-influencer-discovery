@@ -42,6 +42,8 @@ def extract_from_screenshots(
     post_url: str,
     settings: Settings,
 ) -> List[Dict[str, str]]:
+    if settings.ai_provider == "ollama":
+        raise GeminiError("Local vision is unavailable in Ollama mode. Upload CSV data instead.")
     if not settings.has_gemini:
         raise GeminiError("GEMINI_API_KEY is required to extract commenters from screenshots.")
     if not images:
