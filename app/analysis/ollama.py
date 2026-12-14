@@ -21,13 +21,16 @@ class Ollama:
         self.url = base_url.rstrip("/") + "/api/generate"
         self.model = model
         self.timeout = timeout
+        self.metrics = dict(prompt_tokens=0, generated_tokens=0, load_duration_ns=0,
+                            inference_duration_ns=0, total_duration_ns=0)
 
     def generate_json(self, prompt: str, schema: dict) -> list:
         response = httpx.post(
             self.url,
             json={
                 "model": self.model, "prompt": prompt, "format": _json_schema(schema),
-                "stream": False, "think": False, "options": {"num_ctx": 4096, "temperature": 0},
+                "stream": False, "think": False, "keep_alive": "10m",
+                "options": {"num_ctx": 4096, "temperature": 0},
             },
             timeout=self.timeout,
             trust_env=False,
@@ -37,6 +40,15 @@ class Ollama:
         if (not isinstance(data, dict) or "error" in data or data.get("done") is False
                 or not isinstance(data.get("response"), str)):
             raise ValueError("Invalid Ollama response")
+        # Count work even when the generated JSON fails validation. Retain no text.
+        for key, metric in (
+            ("prompt_eval_count", "prompt_tokens"), ("eval_count", "generated_tokens"),
+            ("load_duration", "load_duration_ns"), ("total_duration", "total_duration_ns"),
+            ("prompt_eval_duration", "inference_duration_ns"), ("eval_duration", "inference_duration_ns"),
+        ):
+            value = data.get(key)
+            if type(value) is int and value >= 0:
+                self.metrics[metric] += value
         rows = json.loads(data["response"])
         if not isinstance(rows, list):
             raise ValueError("Expected a JSON array from Ollama")

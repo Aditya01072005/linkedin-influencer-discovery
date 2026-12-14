@@ -48,7 +48,7 @@ class Settings:
     ollama_base_url: str = field(default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip())
     ollama_model: str = field(default_factory=lambda: os.getenv("OLLAMA_MODEL", "qwen3:4b").strip())
     ollama_timeout: float = field(default_factory=lambda: _f("OLLAMA_TIMEOUT", 120))
-    ollama_batch_size: int = field(default_factory=lambda: int(os.getenv("OLLAMA_BATCH_SIZE", "3")))
+    ollama_batch_size: int = field(default_factory=lambda: int(os.getenv("OLLAMA_BATCH_SIZE", "5")))
 
     def __post_init__(self) -> None:
         if self.ai_provider not in ("gemini", "ollama"):

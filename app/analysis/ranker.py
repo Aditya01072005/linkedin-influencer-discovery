@@ -63,6 +63,8 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
             for i, c in enumerate(commenters) if i not in quarantined
         ]
         llm_res = classify(client, phrase, people, batch=s.ollama_batch_size if local else 15)
+        if local:
+            methods["ollama_metrics"] = client.metrics
         model = s.ollama_model if local else s.gemini_model
         methods["llm"] = f"{s.ai_provider}:{model} ({len(llm_res)}/{len(people)} classified)"
     else:
