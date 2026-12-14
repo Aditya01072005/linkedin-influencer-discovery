@@ -32,12 +32,11 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
 
     # 1) explainable rule signals + headline parsing
     for c in commenters:
-        labels, rs = detect_indicators(f"{c.headline} {' '.join(c.comments)}")
-        c.indicators, c.rule_score = labels, rs
-        parsed = parse_headline(c.headline)
-        c.current_role = c.current_role or parsed["current_role"]
-        c.organisation = c.organisation or parsed["organisation"]
-        c.location = c.location or parsed["location"]
+        c.indicators, c.rule_score = detect_indicators(c.headline)
+        for key, value in parse_headline(c.headline).items():
+            setattr(c, key, value)
+        c.explanation = ""
+        c.llm_score = None
     methods["rules"] = "regex school-ecosystem taxonomy (explainability signal)"
 
     # 2) embedding similarity to target personas
@@ -75,8 +74,7 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
         parts = [(s.w_embed, c.embedding_score), (s.w_rules, c.rule_score)]
         r = llm_res.get(i)
         if r:
-            source = f"{c.name} {c.headline} {' '.join(c.comments)}"
-            r, dropped = check_claims(r, source)
+            r, dropped = check_claims(r, c.headline, c.comments[:3])
             if dropped:
                 c.dropped_claims = dropped
                 c.flags.append(f"ungrounded_claims_removed:{len(dropped)}")
@@ -100,11 +98,11 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
             c.relevance_score = min(c.relevance_score, INJECTION_SCORE_CAP)
             c.review_reasons.append("text contains instructions aimed at the AI - LLM skipped, score capped")
             c.explanation = ("Possible prompt-injection text detected; scored on embeddings + rules only and "
-                             f"capped at {INJECTION_SCORE_CAP}. ") + _template_explanation(c)
+                             f"capped at {INJECTION_SCORE_CAP}. ") + _template_explanation(c, emb.method)
         c.review_reasons += review_reasons(c.llm_score, c.embedding_score, c.headline, c.comments)
         c.needs_review = bool(c.review_reasons)
         if not c.explanation:
-            c.explanation = _template_explanation(c)
+            c.explanation = _template_explanation(c, emb.method)
 
     commenters.sort(key=lambda c: c.relevance_score, reverse=True)
     for rank, c in enumerate(commenters, 1):
@@ -122,13 +120,13 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
     return commenters, methods, guardrails
 
 
-def _template_explanation(c: Commenter) -> str:
-    bits = []
-    if c.indicators:
-        bits.append("Signals: " + ", ".join(c.indicators[:3]).lower())
-    bits.append(f"semantically closest to “{c.persona}” (semantic fit {c.embedding_score:.2f})")
+def _template_explanation(c: Commenter, method: str) -> str:
+    if c.current_role and not any(flag.startswith("prompt_injection:") for flag in c.flags):
+        bits = [f"Headline lists {c.current_role}"]
+    else:
+        bits = ["No verified role in headline"]
+    metric = "TF-IDF text similarity" if "tfidf" in method else "Semantic similarity"
+    bits.append(f"{metric} score {c.embedding_score:.2f}")
     if len(c.commented_on_post_ids) > 1:
-        bits.append(f"engaged on {len(c.commented_on_post_ids)} of the discovered posts")
-    if c.relevance_score < 35:
-        bits.append("little evidence of school-ecosystem involvement")
-    return "; ".join(bits).capitalize() + "."
+        bits.append(f"Engaged on {len(c.commented_on_post_ids)} discovered posts")
+    return ". ".join(bits) + "."

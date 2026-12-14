@@ -69,7 +69,7 @@ def run_benchmark(settings: Optional[Settings] = None, save: bool = True) -> Dic
 
     configs: List[Tuple[str, Tuple[float, float, float]]] = [
         ("Rules only (keywords/regex)", (0.0, 0.0, 1.0)),
-        ("Embeddings only (semantic)", (0.0, 1.0, 0.0)),
+        ("TF-IDF only (lexical)" if "tfidf" in methods["embeddings"] else "Embeddings only (semantic)", (0.0, 1.0, 0.0)),
     ]
     if has_llm:
         configs.append(("LLM only (Ollama)" if s.ai_provider == "ollama" else "LLM only (Gemini)", (1.0, 0.0, 0.0)))
