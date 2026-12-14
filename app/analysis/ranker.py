@@ -9,10 +9,11 @@ from typing import Dict, List, Tuple
 
 from ..config import Settings
 from ..models import Commenter
-from .embeddings import PersonaEmbedder
+from .embeddings import NOT_TARGET, PersonaEmbedder
 from .gemini import Gemini
 from .llm import classify
 from .ollama import Ollama
+from .personas import headline_persona
 from .signals import detect_indicators, parse_headline
 from ..trust.consistency import DISAGREEMENT_THRESHOLD, review_reasons
 from ..trust.grounding import check_claims
@@ -72,6 +73,7 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
 
     # 5) combine, with grounding + consistency guardrails
     dropped_total = 0
+    persona_corrections = 0
     for i, c in enumerate(commenters):
         parts = [(s.w_embed, c.embedding_score), (s.w_rules, c.rule_score)]
         r = llm_res.get(i)
@@ -95,6 +97,16 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
         bonus = min(6, 3 * max(0, len(c.commented_on_post_ids) - 1))
         c.relevance_score = round(min(100.0, base + bonus), 1)
 
+        # Compare the winning proposal once. Neither the score nor third-party
+        # comments are evidence of the commenter's professional role.
+        persona, reason = (NOT_TARGET, "") if i in quarantined else headline_persona(c.headline)
+        if c.persona != persona:
+            persona_corrections += 1
+            c.flags.append("persona_corrected")
+            c.persona = persona
+        if reason:
+            c.review_reasons.append(reason)
+
         if i in quarantined:
             # an attempt to manipulate the AI is itself a negative signal
             c.relevance_score = min(c.relevance_score, INJECTION_SCORE_CAP)
@@ -115,6 +127,7 @@ def analyse_and_rank(commenters: List[Commenter], phrase: str, s: Settings) -> T
         "injection_flagged": len(quarantined),
         "injection_people": [c.name for c in commenters if any(f.startswith("prompt_injection") for f in c.flags)],
         "ungrounded_claims_dropped": dropped_total,
+        "persona_corrections": persona_corrections,
         "needs_review": sum(1 for c in commenters if c.needs_review),
         "injection_score_cap": INJECTION_SCORE_CAP,
         "disagreement_threshold": DISAGREEMENT_THRESHOLD,

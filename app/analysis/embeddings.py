@@ -17,12 +17,19 @@ from .gemini import Gemini
 
 log = logging.getLogger(__name__)
 
+CONSULTANT = "School / education consultant or advisor"
+LEADER = "Former principal / school director / owner / trustee"
+NETWORK = "Education entrepreneur / school network professional"
+MULTIPLE = "Works with multiple schools"
+CONNECTED = "Connected to school decision-makers"
+NOT_TARGET = "Not a target"
+
 POSITIVE_PERSONAS = {
-    "School / education consultant or advisor": "Education consultant or school advisor who advises school principals, owners and management on academics, quality, accreditation, admissions and growth.",
-    "Former principal / school director / owner / trustee": "Former school principal or head of school, school director, school owner, chairperson or trustee of an education trust running K-12 schools.",
-    "Education entrepreneur / school network professional": "Education entrepreneur or edupreneur running a school chain, preschool network, K-12 group or education company that operates multiple campuses.",
-    "Works with multiple schools": "Professional who works with many schools - school partnerships manager, K12 sales or account leader, trainer or vendor serving dozens of schools across a region.",
-    "Connected to school decision-makers": "Person with strong relationships with school decision-makers such as principals, trustees, school owners and academic directors; school leadership coach or mentor.",
+    CONSULTANT: "Education consultant or school advisor who advises school principals, owners and management on academics, quality, accreditation, admissions and growth.",
+    LEADER: "Former school principal or head of school, school director, school owner, chairperson or trustee of an education trust running K-12 schools.",
+    NETWORK: "Education entrepreneur or edupreneur running a school chain, preschool network, K-12 group or education company that operates multiple campuses.",
+    MULTIPLE: "Professional who works with many schools - school partnerships manager, K12 sales or account leader, trainer or vendor serving dozens of schools across a region.",
+    CONNECTED: "Person with strong relationships with school decision-makers such as principals, trustees, school owners and academic directors; school leadership coach or mentor.",
 }
 NEGATIVE_PERSONAS = {
     "Unrelated industry professional": "Software engineer, finance or HR professional working in a non-education industry with no connection to schools.",

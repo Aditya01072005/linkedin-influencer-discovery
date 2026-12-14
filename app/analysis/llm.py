@@ -9,14 +9,14 @@ from __future__ import annotations
 import logging
 from typing import Dict, List
 
-from .embeddings import POSITIVE_PERSONAS
+from .embeddings import NOT_TARGET, POSITIVE_PERSONAS
 from .gemini import Gemini
 from .ollama import Ollama
 from ..trust.injection import sanitize
 
 log = logging.getLogger(__name__)
 
-PERSONAS = list(POSITIVE_PERSONAS.keys()) + ["Not a target"]
+PERSONAS = list(POSITIVE_PERSONAS.keys()) + [NOT_TARGET]
 
 SCHEMA = {
     "type": "ARRAY",
