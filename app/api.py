@@ -2,8 +2,8 @@
 
 Run:  uvicorn app.api:app --reload   ->  http://127.0.0.1:8000
 
-Security layers (app/trust/security.py): security headers, per-IP rate limits, optional access
-token, strict input validation, upload size/type checks, secret masking in logs & errors,
+Security layers (app/trust/security.py): security headers, per-IP rate limits, optional Basic
+and token authentication, strict input validation, upload size/type checks, secret masking in logs & errors,
 concurrency caps, path-traversal-safe run IDs.
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ from .trust.security import (
     RateLimitMiddleware,
     SecretMaskingFilter,
     SecurityHeadersMiddleware,
+    auth_credentials,
     clean_phrase,
     install_log_masking,
     validate_post_urls,
@@ -44,7 +45,7 @@ from .verify import read_manual_csv, rows_to_csv, to_markdown, verify
 
 install_log_masking()
 app = FastAPI(title="EDXSO School Influencer Discovery", version="1.2")
-# Starlette runs the last-added middleware first: headers -> rate limit -> access token -> app
+# Starlette runs the last-added middleware first: headers -> rate limit -> authentication -> app
 app.add_middleware(AccessTokenMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -69,7 +70,8 @@ DOWNLOAD_FILES = {
 
 
 @app.on_event("startup")
-def _startup_purge() -> None:
+def _startup() -> None:
+    auth_credentials()
     privacy.purge_expired(get_settings().output_dir)
 
 
@@ -171,13 +173,14 @@ def _start(job_id: str, **kwargs) -> None:
 # ------------------------------------------------------------------ config
 @app.get("/api/config")
 def config():
-    import os
-
+    basic, token = auth_credentials()
     s = get_settings()
     return {
         "apify": s.has_apify,
         "gemini": s.has_gemini,
-        "auth_required": bool(os.getenv("APP_ACCESS_TOKEN", "").strip()),
+        "auth_required": bool(basic or token),
+        "basic_auth_enabled": bool(basic),
+        "token_auth_enabled": bool(token),
         "default_mode": "apify" if s.has_apify else "test",
         "stages": STAGES,
         "modes": {

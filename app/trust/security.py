@@ -3,13 +3,15 @@
  * SecurityHeadersMiddleware - CSP, nosniff, frame-deny, referrer & permissions policy, no-store on API.
  * RateLimitMiddleware       - in-memory sliding window per client IP; stricter bucket for expensive
                                endpoints (pipeline runs, screenshot extraction).
- * AccessTokenMiddleware     - optional shared secret (APP_ACCESS_TOKEN) required on /api/* when set.
+ * AccessTokenMiddleware     - site-wide Basic authentication, optional API token and origin checks.
  * validate_upload()         - size caps + magic-byte checks (images) + UTF-8/CSV/JSON checks.
  * SecretMaskingFilter       - masks API keys / tokens in every log record.
  * validate_post_urls()/clean_phrase() - input validation for user-supplied fields.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import json
 import logging
@@ -19,6 +21,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from typing import Deque, Dict, List, Tuple
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -104,11 +107,32 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-        if request.url.path.startswith("/api/"):
+        if ("authorization" in request.headers or request.url.path.startswith("/api/")
+                or resp.status_code in (401, 403, 429)):
             resp.headers["Cache-Control"] = "no-store"
         elif request.url.path in ("/", "/index.html", "/app.js", "/styles.css"):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
+
+
+class _SlidingWindow:
+    def __init__(self):
+        self.hits: Dict[Tuple[str, str], Deque[float]] = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    def allow(self, key: Tuple[str, str], limit: int, *, record: bool = True) -> Tuple[bool, int]:
+        now = time.monotonic()
+        with self.lock:
+            q = self.hits[key]
+            while q and now - q[0] >= 60:
+                q.popleft()
+            if len(q) >= limit:
+                return False, int(60 - (now - q[0])) + 1
+            if record:
+                q.append(now)
+            elif not q:
+                del self.hits[key]
+            return True, 0
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -118,46 +142,91 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.general = general_per_min or int(os.getenv("RATE_LIMIT_PER_MIN", 120))
         self.expensive = expensive_per_min or int(os.getenv("RATE_LIMIT_RUNS_PER_MIN", 6))
-        self.hits: Dict[Tuple[str, str], Deque[float]] = defaultdict(deque)
-        self.lock = threading.Lock()
-
-    def _allow(self, key: Tuple[str, str], limit: int) -> Tuple[bool, int]:
-        now = time.time()
-        with self.lock:
-            q = self.hits[key]
-            while q and now - q[0] > 60:
-                q.popleft()
-            if len(q) >= limit:
-                return False, int(60 - (now - q[0])) + 1
-            q.append(now)
-            return True, 0
+        self.window = _SlidingWindow()
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         if not path.startswith("/api/"):
             return await call_next(request)
         ip = request.client.host if request.client else "unknown"
-        ok, retry = self._allow((ip, "general"), self.general)
+        ok, retry = self.window.allow((ip, "general"), self.general)
         if ok and request.method == "POST" and path.startswith(self.EXPENSIVE):
-            ok, retry = self._allow((ip, "expensive"), self.expensive)
+            ok, retry = self.window.allow((ip, "expensive"), self.expensive)
         if not ok:
             return JSONResponse({"detail": "Rate limit exceeded, slow down."}, status_code=429,
                                 headers={"Retry-After": str(retry)})
         return await call_next(request)
 
 
-class AccessTokenMiddleware(BaseHTTPMiddleware):
-    """If APP_ACCESS_TOKEN is set, every /api/* call (except /api/config) must send it."""
+def auth_credentials() -> Tuple[bytes, bytes]:
+    """Read server credentials without including their values in configuration errors."""
+    user = os.getenv("APP_USERNAME", "").strip()
+    password = os.getenv("APP_PASSWORD", "")
+    if bool(user) != bool(password.strip()):
+        raise RuntimeError("APP_USERNAME and APP_PASSWORD must be configured together.")
+    if ":" in user:
+        raise RuntimeError("APP_USERNAME cannot contain a colon.")
+    basic = base64.b64encode(f"{user}:{password}".encode("utf-8")) if user else b""
+    return basic, os.getenv("APP_ACCESS_TOKEN", "").strip().encode()
 
-    OPEN = ("/api/config",)
+
+def _matches(value: str, expected: bytes) -> bool:
+    # Compare fixed-length digests of the entire credential, including the username.
+    return hmac.compare_digest(hashlib.sha256(value.encode()).digest(), hashlib.sha256(expected).digest())
+
+
+def _same_origin(request: Request) -> bool:
+    headers = request.headers
+    if headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+        return False
+    target = request.url
+    default_port = 443 if target.scheme == "https" else 80
+    for name in ("origin", "referer"):
+        for value in headers.getlist(name):
+            try:
+                source = urlsplit(value)
+                if (source.scheme != target.scheme or not source.hostname or source.hostname != target.hostname
+                        or source.username is not None
+                        or (source.port if source.port is not None else default_port)
+                        != (target.port if target.port is not None else default_port)):
+                    return False
+                if name == "origin" and (source.path or source.query or source.fragment):
+                    return False
+            except ValueError:
+                return False
+    # Non-browser clients may omit Origin, Referer and Fetch Metadata.
+    return True
+
+
+class AccessTokenMiddleware(BaseHTTPMiddleware):
+    """Basic protects every path. A header token is an alternative on API routes only."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.limit = max(1, int(os.getenv("RATE_LIMIT_AUTH_PER_MIN", "10")))
+        self.failures = _SlidingWindow()
 
     async def dispatch(self, request: Request, call_next):
-        token = os.getenv("APP_ACCESS_TOKEN", "").strip()
-        path = request.url.path
-        if token and path.startswith("/api/") and path not in self.OPEN:
-            sent = request.headers.get("x-access-token") or request.query_params.get("access_token") or ""
-            if not hmac.compare_digest(sent.encode(), token.encode()):
-                return JSONResponse({"detail": "Access token required."}, status_code=401)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
+            return JSONResponse({"detail": "Cross-origin request denied."}, status_code=403)
+
+        basic, token = auth_credentials()
+        path = request.scope["path"]
+        api = path.startswith("/api/")
+        if basic or (token and api and path != "/api/config"):
+            key = (request.client.host if request.client else "unknown", "auth")
+            ok, retry = self.failures.allow(key, self.limit, record=False)
+            if not ok:
+                return JSONResponse({"detail": "Too many authentication attempts."}, status_code=429,
+                                    headers={"Retry-After": str(retry)})
+
+            scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+            basic_ok = basic and scheme.lower() == "basic" and _matches(credentials.strip(), basic)
+            token_ok = token and api and _matches(request.headers.get("x-access-token", ""), token)
+            if not (basic_ok or token_ok):
+                self.failures.allow(key, self.limit)
+                headers = {"WWW-Authenticate": 'Basic realm="EDXSO", charset="UTF-8"'} if basic else {}
+                return JSONResponse({"detail": "Authentication required."}, status_code=401, headers=headers)
         return await call_next(request)
 
 
@@ -168,6 +237,7 @@ class SecretMaskingFilter(logging.Filter):
         re.compile(r"(AIza[0-9A-Za-z_\-]{4})[0-9A-Za-z_\-]{20,}"),
         re.compile(r"((?:token|key|access_token)=)[^&\s\"']+", re.I),
         re.compile(r"((?:Bearer|x-goog-api-key:?)\s+)[A-Za-z0-9._\-]+", re.I),
+        re.compile(r"((?:\bBasic\s+|x-access-token\s*:\s*))\S+", re.I),
     ]
 
     @classmethod

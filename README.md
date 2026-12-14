@@ -129,17 +129,40 @@ Dockerfile             non-root production container image
 cli.py
 ```
 
+## Website and API authentication
+
+Set secrets in the deployment environment or a private local `.env`, then restart the server.
+Keep credentials out of source control, URLs and logs.
+
+| Configuration | Behaviour |
+| --- | --- |
+| `APP_USERNAME` and `APP_PASSWORD` | The browser prompts for login. Basic authentication covers the entire site, static assets, documentation, API configuration and downloads. Set both together. A partial configuration stops startup. The username cannot contain a colon. |
+| Both Basic settings plus `APP_ACCESS_TOKEN` | API clients can send `X-Access-Token` instead of Basic credentials on `/api/` routes, including downloads. Browser login still protects the website. |
+| Only `APP_ACCESS_TOKEN` | Legacy mode protects API routes except `/api/config`. The frontend prompts for a token and keeps it in session storage. The website and documentation remain public. |
+| All three unset or blank | Authentication is disabled. Use this only for isolated local development. |
+
+**Require HTTPS before exposing the service.** Basic credentials are encoded, not encrypted.
+Use a unique long password and a separate high-entropy API token. Terminate TLS at a trusted
+proxy, preserve the external host and scheme, and accept forwarded headers only from that proxy.
+Keep the application port private. Query-string tokens are ignored.
+
+State-changing requests with cross-origin browser metadata are rejected. Non-browser API clients
+can omit browser origin headers. After `RATE_LIMIT_AUTH_PER_MIN` failed or missing credentials
+(default 10 per client IP in a rolling minute), protected requests receive HTTP 429 with
+`Retry-After`. Counters are in memory per worker. Configure shared limits at the proxy for
+multi-worker deployments.
+
 ## Deploy (live URL)
 
 **Option A — Render / Railway / Fly.io:**
 - Build: `pip install -r requirements.txt`
 - Start: `uvicorn app.api:app --host 0.0.0.0 --port $PORT`
-- Set `APIFY_TOKEN` and `GEMINI_API_KEY` (plus optional `APP_ACCESS_TOKEN`) as environment variables.
+- Set provider credentials as needed and enable website authentication as described above.
 
 **Option B — Docker (one command):**
 ```powershell
 docker build -t edxso-discovery .
-docker run --rm -p 8000:8000 --env-file .env edxso-discovery
+docker run --rm -p 127.0.0.1:8000:8000 --env-file .env edxso-discovery
 ```
 
 ## Tests & CI
@@ -160,5 +183,5 @@ GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the f
   `<untrusted_profile>` blocks; LLM claims are grounded against source text; large LLM/embedding disagreements
   are queued for human review; 17 quality gates (`G1`–`G17`) and a SHA-256 `audit_manifest.json` run on every job.
 - **Security & cost caps:** API keys sent via headers only (masked in logs), security headers + rate limits +
-  optional `APP_ACCESS_TOKEN`, upload magic-byte checks, and per-run Apify/Gemini cost caps.
+  optional Basic login and API token authentication, upload magic-byte checks, and per-run Apify/Gemini cost caps.
 - Verify all trust controls locally with `python -m unittest discover -s tests -v`.

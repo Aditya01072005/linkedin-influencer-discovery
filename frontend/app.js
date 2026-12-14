@@ -4,32 +4,41 @@ let RESULT = null;
 let MANUAL_ROWS = [];
 let HISTORY = [];
 
-// ---- optional access token (APP_ACCESS_TOKEN). Sent as a header, never in URLs. ----
-let ACCESS_TOKEN = sessionStorage.getItem("edxso_token") || "";
+// Basic credentials stay in the browser. Only legacy token-only deployments prompt here.
+let tokenLogin = false;
+let ACCESS_TOKEN = "";
 const _fetch = window.fetch.bind(window);
 window.fetch = async (url, opts = {}) => {
-  opts.headers = { ...(opts.headers || {}), ...(ACCESS_TOKEN ? { "X-Access-Token": ACCESS_TOKEN } : {}) };
+  const api = tokenLogin && typeof url === "string" && url.startsWith("/api/") &&
+    new URL(url, location.href).origin === location.origin;
+  const send = () => _fetch(url, api && ACCESS_TOKEN ? {
+    ...opts, headers: { ...opts.headers, "X-Access-Token": ACCESS_TOKEN }, redirect: "error"
+  } : opts);
   let res;
   try {
-    res = await _fetch(url, opts);
+    res = await send();
+    if (api && res.status === 401 && !res.headers.get("WWW-Authenticate")) {
+      const token = prompt("Enter the API access token:")?.trim();
+      if (token) {
+        ACCESS_TOKEN = token;
+        res = await send();
+        if (res.ok) sessionStorage.setItem("edxso_token", ACCESS_TOKEN);
+      }
+      if (res.status === 401) {
+        ACCESS_TOKEN = "";
+        sessionStorage.removeItem("edxso_token");
+      }
+    }
   } catch (err) {
     notify("Connection failed. Check your network and try again.");
     throw err;
-  }
-  if (res.status === 401) {
-    const t = prompt("This deployment is protected. Enter access token:");
-    if (t) {
-      ACCESS_TOKEN = t.trim();
-      sessionStorage.setItem("edxso_token", ACCESS_TOKEN);
-      return window.fetch(url, opts);
-    }
   }
   return res;
 };
 // downloads go through fetch so the token stays in a header
 document.addEventListener("click", async (e) => {
   const a = e.target.closest("a[href^='/api/']");
-  if (!a || !ACCESS_TOKEN) return;
+  if (!a || !tokenLogin) return;
   e.preventDefault();
   const res = await window.fetch(a.getAttribute("href"));
   if (!res.ok) return notify("Download failed");
@@ -67,7 +76,7 @@ function setTheme(dark) {
   $("#theme-toggle").setAttribute("aria-pressed", String(dark));
   $("#theme-toggle").title = dark ? "Switch to light theme" : "Switch to dark theme";
 }
-setTheme(preference("theme") === "dark");
+setTheme(true);
 $("#theme-toggle").onclick = () => {
   setTheme(root.dataset.theme !== "dark");
   preference("theme", root.dataset.theme);
@@ -232,9 +241,11 @@ async function init() {
   const response = await fetch("/api/config");
   if (!response.ok) throw Error("Configuration unavailable. Reload to retry.");
   const cfg = CONFIG = await response.json();
+  tokenLogin = cfg.auth_required && !cfg.basic_auth_enabled;
+  if (tokenLogin) ACCESS_TOKEN = sessionStorage.getItem("edxso_token") || "";
   $("#status-pills").innerHTML = `<span>Apify <b>${cfg.apify ? "Configured" : "Off"}</b></span>
     <span>Gemini Vision <b>${cfg.gemini && cfg.ai_provider !== "ollama" ? "Enabled" : "Off"}</b></span>` +
-    (cfg.auth_required ? "<span>Access token required</span>" : "");
+    (cfg.basic_auth_enabled ? "<span>Browser login enabled</span>" : tokenLogin ? "<span>API token required</span>" : "");
   const vision = cfg.gemini === true && cfg.ai_provider !== "ollama";
   document.querySelectorAll('[data-panel="screenshot"] input, [data-panel="screenshot"] select, #ss-extract-btn, [data-tab="screenshot"]').forEach(el => el.disabled = !vision);
   if (!vision) {
