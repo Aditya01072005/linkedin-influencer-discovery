@@ -37,155 +37,103 @@ document.addEventListener("click", async (e) => {
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-const SIGNAL_STAGES = [
-  { key: "Phrase Input", num: "01", label: "PHRASE" },
-  { key: "Post Discovery", num: "02", label: "POSTS" },
-  { key: "Commenter Extraction", num: "03", label: "COMMENTERS" },
-  { key: "AI Analysis", num: "04", label: "AI GUARDRAILS" },
-  { key: "Ranking", num: "05", label: "RANKING" },
-  { key: "Results", num: "06", label: "AUDIT SEAL" },
-];
+let CONFIG = {};
+const nav = [...document.querySelectorAll("nav a")];
+const views = nav.map(a => $(a.hash));
+const available = (v, suffix = "") => Number.isFinite(v) ? v.toLocaleString("en-US", {maximumFractionDigits: 6}) + suffix : "—";
+const cost = v => Number.isFinite(v) ? "$" + available(v) : "—";
+const safeUrl = value => /^https?:\/\//i.test(value || "") ? esc(value) : "#";
+const synthetic = r => r.is_test_data || r.data_source === "test_dataset";
 
-const SIG_COLORS = { pass: "#5da678", active: "#E2411A", fail: "#E2411A", warn: "#846642", idle: "#30415D" };
+function showPage() {
+  const link = nav.find(a => a.hash === location.hash) || nav[0];
+  const page = $(link.hash);
+  nav.forEach(a => a === link ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  $("#page-title").textContent = link.textContent;
+  const needsRun = $("#results").contains(page);
+  const noQuality = page.id === "trust-card" && RESULT && !RESULT.trust?.quality;
+  $("#empty-view").classList.toggle("hidden", !needsRun || (!!RESULT && !noQuality));
+  $("#empty-view h2").textContent = noQuality ? "No audit data for this run" : JOB ? "Discovery in progress" : "No run selected";
+  $("#results").classList.toggle("hidden", !needsRun || !RESULT || !!noQuality);
+  views.forEach(el => el.classList.toggle("hidden", el !== page));
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", showPage);
+document.querySelectorAll('a[href^="#"]').forEach(link => link.addEventListener("click", e => {
+  if (link.hash === location.hash) {
+    e.preventDefault();
+    showPage();
+  }
+}));
 
-function drawTelemetry(caption, stageSpecs) {
-  const cap = $("#signal-caption");
-  const grid = $("#signal-grid");
-  if (!grid) return;
-  if (cap) cap.textContent = caption;
-  grid.innerHTML = SIGNAL_STAGES.map((st, idx) => {
-    const sp = stageSpecs[idx] || { state: "idle", bars: Array(10).fill({ h: 18, c: SIG_COLORS.idle }), sub: "READY", badge: "", title: "" };
-    const barsHtml = sp.bars
-      .map((b) => `<span class="sig-bar" style="height:${b.h}%;background:${b.c};opacity:${b.o ?? 0.92}"></span>`)
-      .join("");
-    return `<div class="sig-stage is-${esc(sp.state)}" title="${esc(sp.title || sp.sub)}">
-      <div class="sig-bars">${barsHtml}</div>
-      <div class="sig-title"><span>${st.num} ${st.label}</span><span>${esc(sp.badge || "")}</span></div>
-      <div class="sig-sub">${esc(sp.sub)}</div>
-    </div>`;
+function drawStages(job, result) {
+  const stages = job?.stages || CONFIG.stages || [];
+  const timings = result?.trust?.stage_timings_sec;
+  const gates = result?.trust?.quality?.gates || [];
+  $("#signal-caption").textContent = result ? "Completed" : job?.error || job?.log?.at(-1)?.message || job?.status || "Idle";
+  $("#stages").innerHTML = stages.map((stage,i) => {
+    const checks = gates.filter(g => g.stage === stage);
+    let state = "Idle";
+    if (result) state = checks.some(g => g.status === "fail") ? "Gate failed" :
+      checks.some(g => g.status === "warn") ? "Warning" : "Completed";
+    else if (job) state = i < job.stage ? "Completed" : i === job.stage ?
+      (job.status === "error" ? "Failed" : "Running") : job.status === "error" ? "Not run" : "Pending";
+    const elapsed = Number.isFinite(timings?.[stage]) ? " · " + available(timings[stage], "s") : "";
+    return `<li data-state="${state}"><b>${state === "Completed" ? "✓" : i + 1}</b><strong>${esc(stage)}</strong><span>${state}${elapsed}</span></li>`;
   }).join("");
 }
 
-function renderTelemetryIdle() {
-  drawTelemetry(
-    "LIVE PIPELINE TELEMETRY · IDLE — EXECUTE DISCOVERY OR CLICK LOAD LATEST",
-    SIGNAL_STAGES.map(() => ({
-      state: "idle",
-      bars: Array.from({ length: 10 }, () => ({ h: 16, c: SIG_COLORS.idle, o: 0.55 })),
-      sub: "READY",
-      badge: "",
-    }))
-  );
-}
-
-function renderTelemetryRunning(job) {
-  const lastLog = job.log?.[job.log.length - 1];
-  const caption = job.status === "error"
-    ? `LIVE PIPELINE TELEMETRY · ERROR AT STAGE 0${(job.stage ?? 0) + 1} — ${job.error || "FAILED"}`
-    : `LIVE PIPELINE TELEMETRY · RUNNING STAGE 0${(job.stage ?? 0) + 1}/06 — ${lastLog ? lastLog.message : "STARTING…"}`;
-
-  const specs = SIGNAL_STAGES.map((_, i) => {
-    if (i < job.stage) {
-      return {
-        state: "done",
-        bars: Array.from({ length: 10 }, () => ({ h: 86, c: SIG_COLORS.pass })),
-        sub: "COMPLETE",
-        badge: "✓",
-      };
-    }
-    if (i === job.stage) {
-      if (job.status === "error") {
-        return {
-          state: "fail",
-          bars: Array.from({ length: 10 }, (_, k) => ({ h: k < 4 ? 72 : 20, c: k < 4 ? SIG_COLORS.fail : SIG_COLORS.idle })),
-          sub: "FAILED",
-          badge: "ERR",
-        };
-      }
-      return {
-        state: "active",
-        bars: [42, 68, 92, 76, 100, 84, 62, 88, 70, 50].map((h) => ({ h, c: SIG_COLORS.active })),
-        sub: "RUNNING…",
-        badge: "LIVE",
-      };
-    }
-    return {
-      state: "idle",
-      bars: Array.from({ length: 10 }, () => ({ h: 16, c: SIG_COLORS.idle, o: 0.5 })),
-      sub: "QUEUED",
-      badge: "",
-    };
-  });
-  drawTelemetry(caption, specs);
-}
-
-function renderTelemetryFromResult(r) {
-  const gates = r.trust?.quality?.gates || [];
-  const timings = r.trust?.stage_timings_sec || {};
-  const overall = r.trust?.quality?.overall ? r.trust.quality.overall.toUpperCase() : "LEGACY";
-  const caption = `RUN ${r.run_id} · “${r.phrase}” · QUALITY ${overall} · ${r.posts.length} POSTS · ${r.commenters.length} COMMENTERS` +
-    (timings.total != null ? ` · ${timings.total}s` : "");
-
-  const topScore = r.commenters?.[0]?.relevance_score;
-  const stageSummaries = [
-    `“${(r.phrase || "").slice(0, 18)}”`,
-    `${r.posts.length} posts` + (timings["Post Discovery"] != null ? ` · ${timings["Post Discovery"]}s` : ""),
-    `${r.commenters.length} unique (${r.total_comments} raw)`,
-    `${r.commenters.filter((c) => c.llm_score != null).length}/${r.commenters.length} LLM` +
-      (timings["AI Analysis"] != null ? ` · ${timings["AI Analysis"]}s` : ""),
-    topScore != null ? `top ${topScore.toFixed(1)}` : "ranked",
-    r.trust?.quality ? `SHA-256 sealed` : "exported",
-  ];
-
-  const specs = SIGNAL_STAGES.map((st, idx) => {
-    const sg = gates.filter((g) => g.stage === st.key && g.status !== "skip");
-    if (!sg.length) {
-      // Legacy run (no trust gates) or all skipped -> show solid completion bar
-      return {
-        state: "done",
-        bars: Array.from({ length: 10 }, () => ({ h: 80, c: SIG_COLORS.pass, o: 0.85 })),
-        sub: stageSummaries[idx],
-        badge: "OK",
-        title: `${st.key}: ${stageSummaries[idx]}`,
-      };
-    }
-    const nPass = sg.filter((g) => g.status === "pass").length;
-    const nWarn = sg.filter((g) => g.status === "warn").length;
-    const nFail = sg.filter((g) => g.status === "fail").length;
-    const total = sg.length;
-
-    // Distribute 10 bars proportionally to real gate outcomes: pass -> warn -> fail
-    const pBars = Math.round((nPass / total) * 10);
-    const fBars = Math.round((nFail / total) * 10);
-    const wBars = Math.max(0, 10 - pBars - fBars);
-    const bars = [];
-    for (let k = 0; k < pBars; k++) bars.push({ h: 90, c: SIG_COLORS.pass });
-    for (let k = 0; k < wBars; k++) bars.push({ h: 56, c: SIG_COLORS.warn });
-    for (let k = 0; k < fBars; k++) bars.push({ h: 36, c: SIG_COLORS.fail });
-    while (bars.length < 10) bars.push({ h: 56, c: SIG_COLORS.warn });
-
-    const state = nFail > 0 ? "fail" : nWarn > 0 ? "warn" : "done";
-    const badge = `${nPass}/${total}`;
-    const tip = sg.map((g) => `${g.id} [${g.status.toUpperCase()}] ${g.name}: ${g.detail}`).join("\n");
-    return { state, bars: bars.slice(0, 10), sub: stageSummaries[idx], badge, title: tip };
-  });
-  drawTelemetry(caption, specs);
+function overview(r) {
+  const quality = r?.trust?.quality;
+  const stats = [r?.posts.length, r?.commenters.length,
+    quality?.counts?.pass != null && quality.gates?.length ? `${quality.counts.pass} / ${quality.gates.length}` : "—",
+    available(r?.trust?.stage_timings_sec?.total, "s"), cost(r?.trust?.usage?.estimated_cost_usd)];
+  stats.forEach((v,i) => $("#summary-" + i).textContent = v ?? "—");
+  $("#run-note").textContent = r ? r.phrase : JOB ? "Waiting for results" : "Run a discovery or open a saved run to view metrics.";
+  $("#result-links").classList.toggle("hidden", !r);
+  const methods = r?.methods || {};
+  const match = /^(ollama|gemini):(.+?)(?: \(\d+\/\d+ classified\))?$/i.exec(methods.llm || "");
+  const provider = match?.[1]?.toLowerCase() || (r ? "" : CONFIG.ai_provider || (CONFIG.gemini ? "gemini" : ""));
+  const fields = pairs => pairs.map(([label,value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value || "—")}</dd></div>`).join("");
+  $("#model-info").innerHTML = fields([
+    [r ? "Run provider" : "AI provider", provider === "ollama" ? "Ollama" : provider === "gemini" ? "Gemini" :
+      methods.llm?.startsWith("disabled") ? "LLM disabled" : r ? "Unavailable" : "Shown after run"],
+    ["Model", match?.[2] || (r ? "" : CONFIG.ai_model)],
+    ["Embeddings", methods.embeddings || (r ? "" : CONFIG.embedding_method)],
+  ]);
+  const m = methods.ollama_metrics;
+  const seconds = ns => Number.isFinite(ns) ? available(ns / 1e9, "s") : "—";
+  $("#ollama-info").classList.toggle("hidden", provider !== "ollama" && !m);
+  $("#ollama-info").innerHTML = fields([
+    ["Prompt tokens", available(m?.prompt_tokens)], ["Generated tokens", available(m?.generated_tokens)],
+    ["Model load", seconds(m?.load_duration_ns)], ["Inference", seconds(m?.inference_duration_ns)],
+    ["Ollama total", seconds(m?.total_duration_ns)]
+  ]);
 }
 
 async function init() {
-  renderTelemetryIdle();
-  const cfg = await (await fetch("/api/config")).json();
-  $("#status-pills").innerHTML =
-    `<span class="pill ${cfg.apify ? "ok" : "off"}">Apify ${cfg.apify ? "live" : "off"}</span>` +
-    `<span class="pill ${cfg.gemini ? "ok" : "off"}">Gemini ${cfg.gemini ? "live" : "fallback"}</span>` +
-    `<span class="pill ok">Trust 17-Gate</span>` +
-    (cfg.auth_required ? `<span class="pill ok">Protected</span>` : "");
+  showPage();
+  const response = await fetch("/api/config");
+  if (!response.ok) throw Error("Configuration unavailable. Reload to retry.");
+  const cfg = CONFIG = await response.json();
+  $("#status-pills").innerHTML = `<span>Apify <b>${cfg.apify ? "Configured" : "Off"}</b></span>
+    <span>Gemini Vision <b>${cfg.gemini && cfg.ai_provider !== "ollama" ? "Enabled" : "Off"}</b></span>` +
+    (cfg.auth_required ? "<span>Access token required</span>" : "");
+  const vision = cfg.gemini === true && cfg.ai_provider !== "ollama";
+  document.querySelectorAll('[data-panel="screenshot"] input, [data-panel="screenshot"] select, #ss-extract-btn, [data-tab="screenshot"]').forEach(el => el.disabled = !vision);
+  if (!vision) {
+    $("#vision-note").textContent = "Screenshot extraction requires Gemini Vision, which is unavailable in Ollama mode or without a Gemini key. Upload a CSV or paste rows instead.";
+    $("#vision-note").classList.remove("hidden");
+    $('[data-tab="csv"]').click();
+  }
+  const labels = {apify:"Apify search", urls:"Post URLs via Apify", test:"Synthetic dataset", upload:"Upload CSV or JSON"};
   $("#mode").innerHTML = Object.entries(cfg.modes)
-    .map(([k, v]) => `<option value="${k}" ${k === cfg.default_mode ? "selected" : ""}>${esc(v)}</option>`)
-    .join("");
-  $("#stages").innerHTML = cfg.stages.map((s, i) => `<li>0${i + 1} · ${esc(s)}</li>`).join("");
+    .map(([k, v]) => `<option value="${esc(k)}" ${k === cfg.default_mode ? "selected" : ""}>${esc(labels[k] || v)}</option>`).join("");
   $("#mode").addEventListener("change", toggleMode);
   toggleMode();
+  drawStages();
+  overview();
+  $("#run-btn").disabled = false;
   await loadHistory();
   await loadBenchmark();
 }
@@ -193,12 +141,12 @@ async function init() {
 async function loadHistory() {
   HISTORY = await (await fetch("/api/history")).json();
   const sel = $("#history-select");
-  sel.innerHTML = `<option value="">— Select previous run (${HISTORY.length}) —</option>` +
+  sel.innerHTML = `<option value="">Select a run (${HISTORY.length})</option>` +
     HISTORY.map((h) => {
-      const tag = h.is_test_data ? "TEST" : h.data_source;
+      const tag = synthetic(h) ? "Synthetic" : h.data_source;
       const ver = h.has_verification ? " · verified" : "";
       const q = h.quality ? ` · ${h.quality.toUpperCase()}` : "";
-      return `<option value="${esc(h.run_id)}">${esc(h.run_id)} · “${esc(h.phrase)}” (${esc(tag)}, ${h.commenters_count}${q}${ver})</option>`;
+      return `<option value="${esc(h.run_id)}">${esc(h.run_id)} · “${esc(h.phrase)}” (${esc(tag)}, ${h.commenters_count}${esc(q)}${ver})</option>`;
     }).join("");
   const latestBtn = $("#load-latest-btn");
   if (HISTORY.length) {
@@ -207,9 +155,11 @@ async function loadHistory() {
 }
 
 async function openHistoryRun(runId) {
-  if (!runId) return;
-  const data = await (await fetch(`/api/history/${encodeURIComponent(runId)}`)).json();
-  JOB = null;
+  if (!runId || JOB) return;
+  const response = await fetch(`/api/history/${encodeURIComponent(runId)}`);
+  if (!response.ok) return alert("Unable to load saved run.");
+  const data = await response.json();
+  if (JOB) return;
   $("#progress-card").classList.add("hidden");
   $("#history-select").value = runId;
   render(data.result);
@@ -223,12 +173,13 @@ async function openHistoryRun(runId) {
 
 $("#history-select").addEventListener("change", (e) => openHistoryRun(e.target.value));
 $("#load-latest-btn").addEventListener("click", () => {
-  const real = HISTORY.find((h) => !h.is_test_data && h.quality) || HISTORY.find((h) => !h.is_test_data) || HISTORY[0];
-  if (real) openHistoryRun(real.run_id);
+  if (HISTORY.length) openHistoryRun(HISTORY[0].run_id);
 });
 
 function toggleMode() {
   const m = $("#mode").value;
+  $("#mode-note").textContent = m === "test" ? "Synthetic data" : m === "upload" ? "User upload" : "Apify data";
+  $("#mode-note").classList.toggle("test", m === "test");
   $("#urls-box").classList.toggle("hidden", m !== "urls");
   $("#upload-box").classList.toggle("hidden", m !== "upload");
 }
@@ -257,47 +208,61 @@ $("#run-form").addEventListener("submit", async (e) => {
 
 function startPolling(jobId) {
   JOB = jobId;
-  $("#run-btn").disabled = true;
+  RESULT = null;
+  $("#banner").replaceChildren();
+  $("#verify-result").classList.add("hidden");
+  $("#history-select").value = "";
+  $("#run-btn").disabled = $("#history-select").disabled = $("#load-latest-btn").disabled = true;
   $("#progress-card").classList.remove("hidden");
-  $("#results").classList.add("hidden");
-  renderTelemetryRunning({ status: "running", stage: 0, log: [{ message: "Initialising pipeline…" }] });
-  poll();
+  $("#log").textContent = "";
+  location.hash = "discover";
+  showPage();
+  overview();
+  drawStages();
+  $("#signal-caption").textContent = "Waiting for job status";
+  poll(jobId);
 }
 
-async function poll() {
-  const j = await (await fetch(`/api/runs/${JOB}`)).json();
-  document.querySelectorAll("#stages li").forEach((li, i) => {
-    li.className = j.status === "done" || i < j.stage ? "done" : i === j.stage ? (j.status === "error" ? "err" : "active") : "";
-  });
-  $("#log").textContent = j.log.map((l) => `[${l.stage}] ${l.message}`).join("\n") + (j.error ? `\nERROR: ${j.error}` : "");
-  if (j.status !== "done") renderTelemetryRunning(j);
-  if (j.status === "running") return setTimeout(poll, 1000);
-  $("#run-btn").disabled = false;
-  if (j.status === "done") {
-    render(j.result);
-    $("#verify-result").classList.add("hidden");
-    loadHistory();
+async function poll(id) {
+  try {
+    const res = await fetch(`/api/runs/${encodeURIComponent(id)}`);
+    if (!res.ok) throw Error("Could not retrieve job status. Check saved runs.");
+    const j = await res.json();
+    if (JOB !== id) return;
+    $("#log").textContent = j.log.map(l => `[${l.stage}] ${l.message}`).join("\n") + (j.error ? `\nERROR: ${j.error}` : "");
+    drawStages(j, j.result);
+    if (j.status === "running") return setTimeout(() => poll(id), 1000);
+    JOB = null;
+    if (j.status === "done") {
+      render(j.result);
+      $("#verify-result").classList.add("hidden");
+      await loadHistory();
+      $("#history-select").value = j.result.run_id;
+    } else overview();
+  } catch (err) {
+    JOB = null;
+    $("#signal-caption").textContent = err.message;
+    overview(RESULT);
   }
+  $("#run-btn").disabled = $("#history-select").disabled = $("#load-latest-btn").disabled = false;
 }
 
 function render(r) {
   RESULT = r;
   $("#results").classList.remove("hidden");
   const warn = (r.warnings || []).map((w) => `<div class="warn">WARN · ${esc(w)}</div>`).join("");
-  const replayTag = r.trust?.replayed_from ? ` · REPLAYED FROM ${esc(r.trust.replayed_from)}` : "";
-  $("#banner").innerHTML =
-    (r.is_test_data
-      ? `<div class="test">SYNTHETIC TEST DATA · ALL PEOPLE AND POSTS ARE FICTIONAL · RUN ${esc(r.run_id)}${replayTag}</div>`
-      : `<div class="real">REAL DATA · SOURCE: ${esc(r.data_source).toUpperCase()} · PHRASE: “${esc(r.phrase)}” · RUN ${esc(r.run_id)}${replayTag}</div>`) + warn;
+  const replayTag = r.trust?.replayed_from ? " · Replay of " + esc(r.trust.replayed_from) : "";
+  const source = synthetic(r) ? "Synthetic data · Fictional profiles and posts" : "Data source · " + esc(r.data_source);
+  $("#banner").innerHTML = `<div class="${synthetic(r) ? "test" : "real"}">${source} · ${esc(r.phrase)} · ${esc(r.run_id)}${replayTag}</div>` + warn;
 
-  $("#posts-stat").textContent = `${r.posts.length} POSTS · ${r.total_comments} COMMENTS · ${r.commenters.length} UNIQUE`;
+  $("#posts-stat").textContent = `${r.posts.length} posts · ${available(r.total_comments)} comments · ${r.commenters.length} unique commenters`;
 
   const count = (pid) => r.commenters.filter((c) => c.commented_on_post_ids.includes(pid)).length;
   $("#posts-table tbody").innerHTML = r.posts
     .map((p, i) => `<tr>
       <td><span class="post-chip">P${i + 1}</span></td>
-      <td><a class="person-link" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.post_id)}</a></td>
-      <td>${p.author_profile_url ? `<a href="${esc(p.author_profile_url)}" target="_blank" rel="noopener">${esc(p.author_name)}</a>` : esc(p.author_name)}</td>
+      <td><a class="person-link" href="${safeUrl(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.post_id)}</a></td>
+      <td>${p.author_profile_url ? `<a href="${safeUrl(p.author_profile_url)}" target="_blank" rel="noopener noreferrer">${esc(p.author_name)}</a>` : esc(p.author_name)}</td>
       <td class="mono-status">${esc((p.posted_at || "").slice(0, 10))}</td>
       <td class="snip">${esc(p.snippet)}</td>
       <td class="num rank-num">${count(p.post_id)}</td>
@@ -305,30 +270,30 @@ function render(r) {
     .join("");
 
   const label = Object.fromEntries(r.posts.map((p, i) => [p.post_id, `P${i + 1}`]));
-  window.renderPeople = (q = "") => {
+  window.renderPeople = (q = $("#filter").value) => {
     q = q.toLowerCase();
     const reviewOnly = $("#review-only").checked;
-    $("#people-table tbody").innerHTML = r.commenters
+    const band = $("#score-filter").value;
+    const matches = r.commenters
       .filter((c) => !q || JSON.stringify(c).toLowerCase().includes(q))
-      .filter((c) => !reviewOnly || c.needs_review)
+      .filter(c => !reviewOnly || c.needs_review)
+      .filter(c => !band || band === (c.relevance_score >= 70 ? "high" : c.relevance_score >= 40 ? "medium" : "low"));
+    $("#match-count").textContent = matches.length + " of " + r.commenters.length;
+    $("#people-table tbody").innerHTML = matches
       .map((c) => {
-        const llmPct = c.llm_score == null ? 0 : Math.round(c.llm_score * 100);
+        const llmPct = c.llm_score == null ? "—" : Math.round(c.llm_score * 100);
         const embPct = Math.round(c.embedding_score * 100);
         const rulPct = Math.round(c.rule_score * 100);
         return `<tr class="${c.needs_review ? "review-row" : ""}">
           <td><span class="rank-num">${String(c.rank).padStart(2, "0")}</span></td>
           <td>
             <div class="score-readout ${c.relevance_score >= 70 ? "hi" : c.relevance_score >= 40 ? "mid" : "lo"}">${c.relevance_score.toFixed(1)}</div>
-            <div class="score-bars" title="LLM ${llmPct} · Emb ${embPct} · Rules ${rulPct}">
-              <span class="bar-llm" style="width:${Math.round(llmPct * 0.5)}%"></span>
-              <span class="bar-emb" style="width:${Math.round(embPct * 0.3)}%"></span>
-              <span class="bar-rul" style="width:${Math.round(rulPct * 0.2)}%"></span>
-            </div>
-            <div class="sub">L:${c.llm_score == null ? "–" : llmPct} · E:${embPct} · R:${rulPct}</div>
+            <meter min="0" max="100" value="${Number(c.relevance_score)}" aria-label="Relevance out of 100"></meter>
+            <div class="sub breakdown">LLM ${llmPct} · Emb ${embPct} · Rules ${rulPct}</div>
             ${trustBadges(c)}
           </td>
           <td>
-            ${c.profile_url ? `<a class="person-link" href="${esc(c.profile_url)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : `<span class="person-link">${esc(c.name)}</span>`}
+            ${c.profile_url ? `<a class="person-link" href="${safeUrl(c.profile_url)}" target="_blank" rel="noopener noreferrer">${esc(c.name)}</a>` : `<span class="person-link">${esc(c.name)}</span>`}
             <div class="sub">${esc(c.headline || "—")}</div>
           </td>
           <td>
@@ -337,10 +302,10 @@ function render(r) {
           </td>
           <td>${(c.indicators || []).map((x) => `<span class="tag">${esc(x)}</span>`).join("") || `<span class="sub">—</span>`}</td>
           <td class="snip">${esc(c.explanation)}</td>
-          <td>${c.commented_on_post_ids.map((pid, k) => `<a class="post-chip" href="${esc(c.commented_on_post_urls[k])}" target="_blank" rel="noopener">${label[pid] || pid}</a>`).join("")}</td>
+          <td>${c.commented_on_post_ids.map((pid, k) => `<a class="post-chip" href="${safeUrl(c.commented_on_post_urls[k])}" target="_blank" rel="noopener noreferrer">${esc(label[pid] || pid)}</a>`).join("")}</td>
         </tr>`;
       })
-      .join("");
+      .join("") || '<tr><td colspan="7">No profiles match the current filters.</td></tr>';
   };
   renderPeople();
   $("#methods").textContent = JSON.stringify({
@@ -354,9 +319,12 @@ function render(r) {
   populatePostSelectors(r.posts);
   renderManualTable();
   renderTrust(r);
-  renderTelemetryFromResult(r);
+  overview(r);
+  drawStages(null, r);
+  showPage();
 }
 
+$("#score-filter").addEventListener("change", () => window.renderPeople?.());
 $("#filter").addEventListener("input", (e) => window.renderPeople && renderPeople(e.target.value));
 $("#review-only").addEventListener("change", () => window.renderPeople && renderPeople($("#filter").value));
 
@@ -387,12 +355,12 @@ function renderTrust(r) {
   if (w.rules != null) $("#rw-rul").value = w.rules;
 
   $("#trust-metrics").innerHTML = [
-    [g.screened ?? 0, "Profiles Screened", false],
-    [g.injection_flagged ?? 0, "Injection Blocked", (g.injection_flagged ?? 0) > 0],
-    [g.ungrounded_claims_dropped ?? 0, "Hallucinations Dropped", (g.ungrounded_claims_dropped ?? 0) > 0],
-    [g.needs_review ?? 0, "Human Review Queue", false],
-    [((p.pii_redacted || {}).emails || 0) + ((p.pii_redacted || {}).phones || 0), "PII Redacted", false],
-    [`$${u.estimated_cost_usd ?? 0}`, "Est. Run Cost", true],
+    [g.screened ?? "—", "Profiles Screened", false],
+    [g.injection_flagged ?? "—", "Injection Blocked", (g.injection_flagged ?? 0) > 0],
+    [g.ungrounded_claims_dropped ?? "—", "Claims removed", (g.ungrounded_claims_dropped ?? 0) > 0],
+    [g.needs_review ?? "—", "Human Review Queue", false],
+    [p.pii_redacted ? (p.pii_redacted.emails || 0) + (p.pii_redacted.phones || 0) : "—", "PII Redacted", false],
+    [cost(u.estimated_cost_usd), "Est. Run Cost", true],
   ].map(([v, l, hi]) => `<div class="metric"><div class="metric-val ${hi ? "accent" : ""}">${esc(v)}</div><div class="sub">${esc(l)}</div></div>`).join("");
 
   $("#gates-table tbody").innerHTML = q.gates.map((x) => `<tr>
@@ -407,25 +375,25 @@ function renderTrust(r) {
   $("#guardrail-list").innerHTML = li([
     `Prompt-injection screening on third-party text → flagged profiles skip LLM, capped at ${esc(g.injection_score_cap)}`,
     `Untrusted text fenced in <code>&lt;untrusted_profile&gt;</code> blocks, sanitised &amp; length-capped`,
-    `LLM role / organisation / location / indicator claims verified against source text`,
+    `Model claims are checked against profile text`,
     `LLM vs embedding disagreement ≥ ${esc(g.disagreement_threshold)} → human review`,
-    g.injection_people?.length ? `Flagged: ${esc(g.injection_people.join(", "))}` : "No injection attempts detected in this run",
+    g.injection_people?.length ? `Flagged: ${esc(g.injection_people.join(", "))}` : "Flagged profiles: " + esc(g.injection_flagged ?? "—"),
   ]);
   $("#privacy-list").innerHTML = li([
-    `Emails redacted: ${esc((p.pii_redacted || {}).emails ?? 0)} · phones redacted: ${esc((p.pii_redacted || {}).phones ?? 0)}`,
-    `Opt-out suppression list: ${esc(p.suppression_list_size ?? 0)} entries · ${esc(p.suppressed_commenters ?? 0)} suppressed`,
-    `Post authors excluded by default: ${esc(p.post_authors_excluded ?? 0)}`,
-    `Retention: runs auto-purged after ${esc(p.retention_days ?? "–")} days`,
-    `Right to erasure: <code>DELETE /api/privacy/person</code> (re-seals manifest)`,
+    `Emails redacted: ${esc((p.pii_redacted || {}).emails ?? "—")} · phones redacted: ${esc((p.pii_redacted || {}).phones ?? "—")}`,
+    `Opt-out suppression list: ${esc(p.suppression_list_size ?? "—")} entries · ${esc(p.suppressed_commenters ?? "—")} suppressed`,
+    `Post authors excluded by default: ${esc(p.post_authors_excluded ?? "—")}`,
+    `Configured retention: ${esc(p.retention_days ?? "–")} days`,
+    `Person removal endpoint: <code>DELETE /api/privacy/person</code> (re-seals manifest)`,
   ]);
-  const calls = u.gemini_calls ? Object.entries(u.gemini_calls).map(([k, v]) => `${k}: ${v}`).join(", ") : "none";
+  const calls = u.gemini_calls ? Object.entries(u.gemini_calls).map(([k, v]) => `${k}: ${v}`).join(", ") || "none" : "—";
   const tm = t.stage_timings_sec || {};
   $("#usage-list").innerHTML = li([
-    `Apify actor runs: ${esc(u.apify_actor_runs ?? 0)} / cap ${esc((u.caps || {}).apify_runs ?? "–")}`,
-    `Apify items: ${esc(u.apify_items ?? 0)} / cap ${esc((u.caps || {}).apify_items ?? "–")}`,
-    `Gemini calls: ${esc(u.gemini_calls_total ?? 0)} / cap ${esc((u.caps || {}).gemini_calls ?? "–")} (${esc(calls)})`,
-    `Estimated cost: $${esc(u.estimated_cost_usd ?? 0)}`,
-    `Total pipeline time: ${esc(tm.total ?? "–")}s`,
+    `Apify actor runs: ${esc(u.apify_actor_runs ?? "—")} / cap ${esc((u.caps || {}).apify_runs ?? "–")}`,
+    `Apify items: ${esc(u.apify_items ?? "—")} / cap ${esc((u.caps || {}).apify_items ?? "–")}`,
+    `Gemini calls: ${esc(u.gemini_calls_total ?? "—")} / cap ${esc((u.caps || {}).gemini_calls ?? "–")} (${esc(calls)})`,
+    `Estimated cost: ${cost(u.estimated_cost_usd)}`,
+    `Total pipeline time: ${available(tm.total, "s")}`,
   ]);
   $("#integrity-result").classList.add("hidden");
 }
@@ -527,6 +495,7 @@ function renderManualTable() {
 }
 
 $("#ss-extract-btn").addEventListener("click", async () => {
+  if ($("#ss-extract-btn").disabled) return;
   const postUrl = ($("#ss-post-url").value || $("#ss-post-select").value || "").trim();
   const files = $("#ss-files").files;
   if (!postUrl) return alert("Choose a post or enter its LinkedIn URL.");
@@ -680,7 +649,7 @@ function renderVerification(rep) {
     if (p.missing_from_pipeline?.length) diffs.push(`Missing: ${p.missing_from_pipeline.join(", ")}`);
     if (p.extra_in_pipeline?.length) diffs.push(`Extra: ${p.extra_in_pipeline.join(", ")}`);
     return `<tr>
-      <td><a class="post-chip" href="${esc(p.post_url)}" target="_blank" rel="noopener">${esc(postLabel(p.post_url) || p.post_id)}</a></td>
+      <td><a class="post-chip" href="${safeUrl(p.post_url)}" target="_blank" rel="noopener noreferrer">${esc(postLabel(p.post_url) || p.post_id)}</a></td>
       <td class="mono-status">${p.manual}</td>
       <td class="mono-status">${p.pipeline}</td>
       <td class="mono-status">${p.matched}</td>
@@ -705,7 +674,7 @@ async function loadBenchmark() {
 
 $("#run-eval-btn").addEventListener("click", async () => {
   $("#run-eval-btn").disabled = true;
-  $("#eval-status").textContent = "Running 30-profile ablation benchmark…";
+  $("#eval-status").textContent = "Running synthetic benchmark…";
   try {
     const res = await fetch("/api/evaluation/run", { method: "POST" });
     const data = await res.json();
@@ -723,14 +692,14 @@ function renderBenchmark(rep) {
   $("#eval-body").classList.remove("hidden");
   $("#eval-dl-md").classList.remove("hidden");
   $("#eval-dl-json").classList.remove("hidden");
-  const prod = rep.ablations.find((a) => a.name.includes("production")) || rep.ablations[0];
+  const prod = rep.ablations.find((a) => a.name.includes("production"));
   const it = rep.injection_test || {};
   $("#eval-summary").innerHTML = [
     [rep.total_profiles, "Graded Profiles", false],
     [prod ? prod.metrics.ndcg_10.toFixed(3) : "–", "Hybrid NDCG@10", true],
     [prod ? `${Math.round(prod.metrics.p_at_10 * 100)}%` : "–", "Hybrid Precision@10", true],
     [prod ? prod.metrics.spearman.toFixed(3) : "–", "Spearman ρ", false],
-    [it.caught && it.kept_out_of_top10 ? `BLOCKED #${it.rank}` : "FAIL", "Injection Stress Test", true],
+    [it.caught == null ? "—" : it.caught && it.kept_out_of_top10 ? `BLOCKED #${it.rank}` : "FAIL", "Injection Stress Test", true],
   ].map(([v, l, hi]) => `<div class="metric"><div class="metric-val ${hi ? "accent" : ""}">${esc(v)}</div><div class="sub">${esc(l)}</div></div>`).join("");
 
   $("#eval-table tbody").innerHTML = rep.ablations.map((a) => {
@@ -750,4 +719,4 @@ function renderBenchmark(rep) {
   }).join("");
 }
 
-init();
+init().catch(err => { $("#signal-caption").textContent = err.message; });
