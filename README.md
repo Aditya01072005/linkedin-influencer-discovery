@@ -10,6 +10,17 @@ The dashboard defaults to a labelled synthetic dataset. You can also use Apify, 
 URLs or upload an export. See the [technical note](TECHNICAL_NOTE.md) for the architecture
 and the [Author](#author) section for project attribution.
 
+## Live Demo & Video Walkthrough
+
+- **Live Deployment:** [Open the application on Render](https://linkedin-influencer-discovery.onrender.com/)
+- **Demo Video:** [Watch the walkthrough on Google Drive](https://drive.google.com/file/d/1EUadpeZvG7AKl8GUAjx-IGAkH8xbg209/view?usp=sharing)
+
+The application is hosted on Render and configured to use **Gemini**. The local
+implementation also supports **Ollama with Qwen3:4b**.
+
+> Login credentials are shared separately with authorized reviewers. Render’s free tier
+> may experience cold-start delays after periods of inactivity.
+
 ```
 Phrase Input → Post Discovery → Commenter Extraction → AI Analysis → Ranking → Results (UI + CSV/JSON)
 ```
